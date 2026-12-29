@@ -158,6 +158,10 @@ function buildNativeLinkArgs({
 
 function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
   const cc = pickCompiler(options.compiler);
+  const linkCC =
+    process.platform === "win32" && /clang(?:\.exe)?$/i.test(path.basename(cc))
+      ? pickCompiler("gcc")
+      : cc;
   const incDir = findNodeIncludeDir();
   const nodeLibFile = process.platform === "win32" ? findNodeImportLibrary() : null;
   const sanitize =
@@ -188,9 +192,12 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
       process.platform === "win32" && /clang(?:\.exe)?$/i.test(path.basename(cc))
         ? ["--target=x86_64-w64-windows-gnu"]
         : [];
+    const windowsExtensionFlags =
+      process.platform === "win32" ? ["-DBUILDING_NODE_EXTENSION"] : [];
     const compileFlags = sanitize
       ? [
           ...windowsClangTargetFlags,
+          ...windowsExtensionFlags,
           "-O1",
           "-g",
           "-fno-omit-frame-pointer",
@@ -207,6 +214,7 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
         ]
       : [
           ...windowsClangTargetFlags,
+          ...windowsExtensionFlags,
           "-O2",
           "-g0",
           ...positionIndependentFlags,
@@ -226,7 +234,7 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
 
     try {
       runTool(
-        cc,
+        linkCC,
         buildNativeLinkArgs({
           platform: process.platform,
           sanitize,
@@ -241,7 +249,7 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
       // section/export controls. macOS still requires a Node-style bundle and
       // dynamic symbol lookup; -shared is not a valid substitute there.
       runTool(
-        cc,
+        linkCC,
         buildNativeLinkArgs({
           platform: process.platform,
           sanitize,
@@ -267,7 +275,7 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
       nodeBytes: fs.readFileSync(outFile),
       platform: process.platform,
       arch: process.arch,
-      compilerUsed: path.basename(cc),
+      compilerUsed: linkCC === cc ? path.basename(cc) : `${path.basename(cc)} (link via ${path.basename(linkCC)})`,
     };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

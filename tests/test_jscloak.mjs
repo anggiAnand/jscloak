@@ -43,24 +43,41 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "jscloak_test_"));
 }
 
+function parsePeExportNames(output) {
+  const marker = "[Ordinal/Name Pointer] Table";
+  const table = output.split(marker)[1];
+  if (!table) throw new Error("PE addon has no export-name table");
+  const names = [];
+  for (const line of table.split(String.fromCharCode(10))) {
+    const match = line.trim().match(
+      /^\[\s*\d+\]\s+(?:\+base\[\s*\d+\]\s+)?(?:[0-9a-fA-F]{4}\s+)?([^\s]+)/
+    );
+    if (match) names.push(match[1].replace(/^_/, ""));
+  }
+  return names;
+}
+
+test("PE export parser handles GNU objdump name-pointer table variants", () => {
+  const output = [
+    "The Export Tables (interpreted .edata section contents)",
+    "[Ordinal/Name Pointer] Table -- Ordinal Base 1",
+    "    Ordinal Hint Name",
+    "    [   0] +base[   1] 0000 napi_register_module_v1",
+    "    [   1] +base[   2] 0001 node_api_get_version",
+    "",
+  ].join(String.fromCharCode(10));
+  assert.deepEqual(parsePeExportNames(output), [
+    "napi_register_module_v1",
+    "node_api_get_version",
+  ]);
+});
+
 function readNativeSymbols(nodeFile) {
   if (process.platform === "win32") {
     const output = execFileSync("objdump", ["-p", nodeFile], { encoding: "utf8" });
-    const marker = "[Ordinal/Name Pointer] Table";
-    const table = output.split(marker)[1];
-    if (!table) throw new Error("PE addon has no export-name table");
-    const names = [];
-    for (const line of table.split(String.fromCharCode(10))) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        if (names.length) break;
-        continue;
-      }
-      if (!trimmed.startsWith("[")) break;
-      const close = trimmed.indexOf("]");
-      if (close < 0) continue;
-      const name = trimmed.slice(close + 1).trim().split(" ")[0];
-      if (name) names.push(name.replace(/^_/, ""));
+    const names = parsePeExportNames(output);
+    if (names.length === 0) {
+      throw new Error("No PE export names parsed; objdump output:\\n" + output.slice(0, 2400));
     }
     return names;
   }
@@ -1574,7 +1591,8 @@ test("[AUDIT-03] reclaims .node EnvFrame/ClosureCtx and .wasm _vals slots across
           `
           const { Worker } = require("node:worker_threads");
           const w = new Worker(\`
-            const m = require(${JSON.stringify(soakOut)});
+            const { fileURLToPath } = require("node:url");
+            const m = require(fileURLToPath(${JSON.stringify(pathToFileURL(soakOut).href)}));
             globalThis.__keep = Array.from({ length: 200 }, (_, i) => m.makeLive(i));
             require("node:worker_threads").parentPort.postMessage("ready");
             setInterval(() => {}, 1000);
@@ -2240,9 +2258,10 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
         "};",
         "",
       ].join(String.fromCharCode(10)), "utf8");
+      const windowsExtensionFlags = process.platform === "win32" ? ["-DBUILDING_NODE_EXTENSION"] : [];
       const compileFlags = sanitize
-        ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile]
-        : ["-O2", "-g0", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile];
+        ? [...windowsExtensionFlags, "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile]
+        : [...windowsExtensionFlags, "-O2", "-g0", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile];
       execFileSync(ccBin, compileFlags);
       const linkArgs = (fallback) => buildNativeLinkArgs({
         platform: process.platform, sanitize, fallback,
@@ -2432,9 +2451,10 @@ int main(void) {
       "};",
       "",
     ].join(String.fromCharCode(10)), "utf8");
+    const windowsExtensionFlags = process.platform === "win32" ? ["-DBUILDING_NODE_EXTENSION"] : [];
     const compileFlags = sanitize
-      ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject]
-      : ["-O2", "-g0", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject];
+      ? [...windowsExtensionFlags, "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject]
+      : [...windowsExtensionFlags, "-O2", "-g0", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject];
     execFileSync(ccBin, compileFlags);
     const addonLinkArgs = (fallback) => buildNativeLinkArgs({
       platform: process.platform, sanitize, fallback,
