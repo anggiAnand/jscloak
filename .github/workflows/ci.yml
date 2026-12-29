@@ -1,0 +1,107 @@
+name: JSCloak CI
+
+on:
+  push:
+    branches:
+      - testing
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+        node: [22.x, 24.x]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install TypeScript peer dependency for integration fixtures
+        run: npm install --no-save --no-package-lock typescript@5
+
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang lld binutils gdb
+
+      - name: Install macOS toolchain
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Windows MinGW toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-binutils
+
+      - name: Verify native build prerequisites (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const compiler = require('./src/native_compiler');
+          const ts = require('./src/ts_loader').getTypeScript();
+          const includeDir = compiler.findNodeIncludeDir();
+          const cc = compiler.whichSync('gcc') || compiler.whichSync('clang') || compiler.whichSync('cc');
+          if (!cc) throw new Error('No supported C compiler was found on this runner');
+          if (!compiler.whichSync('clang')) throw new Error('Clang is required by the compiler regression tests');
+          if (!compiler.whichSync('wasm-ld')) throw new Error('wasm-ld is required for WASM compilation tests');
+          if (!compiler.whichSync('nm') || !compiler.whichSync('strings')) throw new Error('nm and strings are required by native artifact inspection tests');
+          console.log(JSON.stringify({ includeDir, compiler: cc, typescript: ts.version }));
+          NODE
+
+      - name: Verify native build prerequisites (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          node - <<'NODE'
+          const compiler = require('./src/native_compiler');
+          const ts = require('./src/ts_loader').getTypeScript();
+          const includeDir = compiler.findNodeIncludeDir();
+          const importLibrary = compiler.findNodeImportLibrary();
+          const cc = compiler.whichSync('gcc') || compiler.whichSync('clang') || compiler.whichSync('cc');
+          if (!cc) throw new Error('No supported Windows C compiler was found');
+          if (!compiler.whichSync('clang')) throw new Error('Clang is required by the compiler regression tests');
+          if (!compiler.whichSync('wasm-ld')) throw new Error('wasm-ld is required for WASM compilation tests');
+          if (!compiler.whichSync('nm') || !compiler.whichSync('strings')) throw new Error('nm and strings are required by native artifact inspection tests');
+          if (!compiler.whichSync('objdump')) throw new Error('objdump is required to inspect the PE export table');
+          console.log(JSON.stringify({ includeDir, importLibrary, compiler: cc, typescript: ts.version }));
+          NODE
+
+      - name: Run complete test suite (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: npm test
+
+      - name: Run complete test suite (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: npm test

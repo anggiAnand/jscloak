@@ -1,0 +1,23 @@
+{
+  "name": "jscloak",
+  "version": "1.0.0",
+  "description": "Hybrid AST + Custom Bytecode VM (Native Node-API .node + WebAssembly + Encrypted JS Fallback) JavaScript/TypeScript Obfuscator",
+  "main": "jscloak.js",
+  "bin": {
+    "jscloak": "./jscloak.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node tests/test_jscloak.mjs"
+  }
+}
