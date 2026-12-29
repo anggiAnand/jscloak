@@ -1,7 +1,7 @@
 {
   "name": "jscloak",
   "version": "1.0.0",
-  "description": "Hybrid AST + Custom Bytecode VM (Native Node-API .node + WebAssembly + Encrypted JS Fallback) JavaScript/TypeScript Obfuscator",
+  "description": "Native-first AST + Custom Bytecode VM (Node-API) JavaScript/TypeScript Obfuscator with an explicit portable fallback profile",
   "main": "jscloak.js",
   "bin": {
     "jscloak": "./jscloak.js"

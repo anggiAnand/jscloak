@@ -304,6 +304,7 @@ function extractSelectiveTags(source, filePath) {
   const vmNames = new Set();
   const astNames = new Set();
   const precheckNames = new Set();
+  let precheckDefault = false;
 
   function inspectNode(node) {
     const ranges = ts.getLeadingCommentRanges(source, node.pos) || [];
@@ -337,13 +338,21 @@ function extractSelectiveTags(source, filePath) {
         if (tag === "vm") vmNames.add(fnName);
         else if (tag === "ast") astNames.add(fnName);
         else precheckNames.add(fnName);
+      } else if (
+        tag === "precheck" &&
+        ts.isFunctionDeclaration(node) &&
+        node.modifiers &&
+        node.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+      ) {
+        // TypeScript gives anonymous default functions a synthetic name during lowering.
+        precheckDefault = true;
       }
     }
     ts.forEachChild(node, inspectNode);
   }
 
   inspectNode(sf);
-  return { vmNames, astNames, precheckNames };
+  return { vmNames, astNames, precheckNames, precheckDefault };
 }
 
 function lowerStandalonePrecheck(source, filePath) {
@@ -370,28 +379,34 @@ function lowerStandalonePrecheck(source, filePath) {
   return transpiled.outputText;
 }
 
-function extractInlinePrecheckSource(loweredSource, filePath, precheckNames) {
-  if (!precheckNames || precheckNames.size === 0) return null;
+function extractInlinePrecheckSource(loweredSource, filePath, precheckNames, precheckDefault = false) {
+  if ((!precheckNames || precheckNames.size === 0) && !precheckDefault) return null;
   const ts = getTypeScript();
   const sf = ts.createSourceFile(filePath, loweredSource, ts.ScriptTarget.Latest, true);
   const printer = ts.createPrinter({ removeComments: true });
+
+  function asModuleExport(fnNode) {
+    const fnExpr = ts.factory.createFunctionExpression(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      fnNode.parameters,
+      undefined,
+      fnNode.body
+    );
+    return "module.exports = " + printer.printNode(ts.EmitHint.Unspecified, fnExpr, sf) + ";";
+  }
+
   for (const st of sf.statements) {
-    if (ts.isFunctionDeclaration(st) && st.name && precheckNames.has(st.name.text)) {
-      const fnExpr = ts.factory.createFunctionExpression(
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        st.parameters,
-        undefined,
-        st.body
-      );
-      return `module.exports = ${printer.printNode(ts.EmitHint.Unspecified, fnExpr, sf)};`;
+    if (ts.isFunctionDeclaration(st) && st.name && precheckNames && precheckNames.has(st.name.text)) {
+      return asModuleExport(st);
     }
     if (
       ts.isVariableStatement(st) &&
       st.declarationList.declarations.length === 1 &&
       ts.isIdentifier(st.declarationList.declarations[0].name) &&
+      precheckNames &&
       precheckNames.has(st.declarationList.declarations[0].name.text) &&
       st.declarationList.declarations[0].initializer
     ) {
@@ -400,10 +415,84 @@ function extractInlinePrecheckSource(loweredSource, filePath, precheckNames) {
         st.declarationList.declarations[0].initializer,
         sf
       );
-      return `module.exports = ${exprText};`;
+      return "module.exports = " + exprText + ";";
     }
   }
+
+  if (precheckDefault) {
+    // CommonJS lowering emits exports.default = <syntheticName> for anonymous defaults.
+    let defaultFnName = null;
+    for (const st of sf.statements) {
+      if (!ts.isExpressionStatement(st) || !ts.isBinaryExpression(st.expression)) continue;
+      const assignment = st.expression;
+      if (assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
+      if (
+        ts.isPropertyAccessExpression(assignment.left) &&
+        ts.isIdentifier(assignment.left.expression) &&
+        assignment.left.expression.text === "exports" &&
+        assignment.left.name.text === "default" &&
+        ts.isIdentifier(assignment.right)
+      ) {
+        defaultFnName = assignment.right.text;
+        break;
+      }
+    }
+    if (defaultFnName) {
+      const fnNode = sf.statements.find(
+        (st) => ts.isFunctionDeclaration(st) && st.name && st.name.text === defaultFnName
+      );
+      if (fnNode) return asModuleExport(fnNode);
+    }
+  }
+
   return null;
+}
+
+function rejectObjectLiteralSuper(sourceFile, filePath, relPath, ts) {
+  function containsSuper(node, root) {
+    if (node.kind === ts.SyntaxKind.SuperKeyword) return true;
+    if (
+      node !== root &&
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isGetAccessorDeclaration(node) ||
+        ts.isSetAccessorDeclaration(node) ||
+        ts.isConstructorDeclaration(node))
+    ) {
+      return false;
+    }
+    let found = false;
+    ts.forEachChild(node, (child) => {
+      if (!found && containsSuper(child, root)) found = true;
+    });
+    return found;
+  }
+
+  function visit(node) {
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const member of node.properties) {
+        if (
+          (ts.isMethodDeclaration(member) ||
+            ts.isGetAccessorDeclaration(member) ||
+            ts.isSetAccessorDeclaration(member)) &&
+          member.body &&
+          containsSuper(member.body, member.body)
+        ) {
+          const pos = sourceFile.getLineAndCharacterOfPosition(member.getStart(sourceFile));
+          throw new Error(
+            "Unsupported object-literal super access in '" + (relPath || filePath) +
+              "' at " + (pos.line + 1) + ":" + (pos.character + 1) + ". " +
+              "TypeScript's ES5 lowering emits an unresolved _super reference for this syntax. " +
+              "Use a class method or an explicit prototype lookup instead."
+          );
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
 }
 
 function lowerModuleToES5(modRec, options = {}) {
@@ -422,11 +511,16 @@ function lowerModuleToES5(modRec, options = {}) {
   if (asyncGens.length > 0 && options.nativeOnly) {
     throw new Error(
       `Module '${modRec.relPath}' uses async generator(s) (${asyncGens.join(", ")}), ` +
-        "which cannot run in --native-only mode. Remove --native-only to allow AST fallback."
+        "which cannot run in the native profile. Use --profile portable to allow the JavaScript execution tier."
     );
   }
 
-  const { vmNames, astNames: astTagged, precheckNames } = extractSelectiveTags(modRec.source, modRec.filePath);
+  const {
+    vmNames,
+    astNames: astTagged,
+    precheckNames,
+    precheckDefault,
+  } = extractSelectiveTags(modRec.source, modRec.filePath);
 
   // Transpile TS/ES2023 -> ES5 + CommonJS first, capturing arrow-function arguments
   const preRewritten = rewriteImportMetaAndLocalRequires(
@@ -437,6 +531,7 @@ function lowerModuleToES5(modRec, options = {}) {
   );
 
   const origSf = ts.createSourceFile(modRec.filePath, preRewritten, ts.ScriptTarget.Latest, true);
+  rejectObjectLiteralSuper(origSf, modRec.filePath, modRec.relPath, ts);
   let origHasModuleStrict = Boolean(modRec.filePath && modRec.filePath.endsWith(".mjs")) || ts.isExternalModule(origSf);
   if (!origHasModuleStrict) {
     for (const st of origSf.statements) {
@@ -488,7 +583,8 @@ function lowerModuleToES5(modRec, options = {}) {
   const inlinePrecheckSource = extractInlinePrecheckSource(
     finalLowered,
     modRec.filePath.replace(/\.[^.]+$/, ".js"),
-    precheckNames
+    precheckNames,
+    precheckDefault
   );
 
   return {

@@ -1,54 +1,25 @@
 "use strict";
 
+const { parseVmImageRuntime } = require("../vm_image");
+
 /**
  * Generate the pure-JS VM interpreter source code using the build's shuffled opcodes.
  */
 function buildJsVmSource(opcodes, fnName) {
   const b = opcodes.nameToByte;
+  const byteNames = new Array(256);
+  for (const name of Object.keys(b)) byteNames[b[name]] = name;
+  const parserSource = parseVmImageRuntime.toString();
   return `
 function ${fnName}(_imgBytes, _hostGlobals) {
   "use strict";
-  var _dv = new DataView(_imgBytes.buffer, _imgBytes.byteOffset, _imgBytes.byteLength);
-  var _off = 0;
-  function _ru8() { return _imgBytes[_off++]; }
-  function _ru16() { var v = _dv.getUint16(_off, true); _off += 2; return v; }
-  function _ru32() { var v = _dv.getUint32(_off, true); _off += 4; return v; }
-  function _ri32() { var v = _dv.getInt32(_off, true); _off += 4; return v; }
-  function _rf64() { var v = _dv.getFloat64(_off, true); _off += 8; return v; }
-  var _td = new TextDecoder();
+  var _parsed = (${parserSource})(_imgBytes, ${JSON.stringify(byteNames)});
+  var _consts = _parsed.consts;
+  var _funcs = _parsed.funcs;
 
-  var _nc = _ru32();
-  var _consts = new Array(_nc);
-  for (var _ci = 0; _ci < _nc; _ci++) {
-    var _tag = _ru8();
-    if (_tag === 0) _consts[_ci] = undefined;
-    else if (_tag === 1) _consts[_ci] = null;
-    else if (_tag === 2) _consts[_ci] = false;
-    else if (_tag === 3) _consts[_ci] = true;
-    else if (_tag === 4) _consts[_ci] = _rf64();
-    else if (_tag === 5) {
-      var _slen = _ru32();
-      _consts[_ci] = _td.decode(_imgBytes.subarray(_off, _off + _slen));
-      _off += _slen;
-    } else {
-      var _blen = _ru32();
-      _consts[_ci] = BigInt(_td.decode(_imgBytes.subarray(_off, _off + _blen)));
-      _off += _blen;
-    }
-  }
-
-  var _nf = _ru32();
-  var _funcs = new Array(_nf);
-  for (var _fi = 0; _fi < _nf; _fi++) {
-    var _np = _ru16();
-    var _nl = _ru16();
-    var _clen = _ru32();
-    var _code = _imgBytes.subarray(_off, _off + _clen);
-    _off += _clen;
-    _funcs[_fi] = { np: _np, nl: _nl, code: _code, dv: new DataView(_code.buffer, _code.byteOffset, _code.byteLength) };
-  }
-
-  function _exec(fnIdx, thisVal, argsArr, parentEnv, selfFn, ctxObj) {
+  var _execDepth = 0;
+  function _execImpl(fnIdx, thisVal, argsArr, parentEnv, selfFn, ctxObj) {
+    if (!Number.isInteger(fnIdx) || fnIdx < 0 || fnIdx >= _funcs.length) throw new Error("E0");
     var _fn = _funcs[fnIdx];
     var _code = _fn.code;
     var _cdv = _fn.dv;
@@ -233,7 +204,7 @@ function ${fnName}(_imgBytes, _hostGlobals) {
             for (var _p in _o) _ks.push(_p);
             _stk.push(_ks);
           } else {
-            throw new Error("VM opcode error");
+            throw new Error("E0");
           }
         }
         return undefined;
@@ -247,6 +218,16 @@ function ${fnName}(_imgBytes, _hostGlobals) {
           throw _err;
         }
       }
+    }
+  }
+
+  function _exec(fnIdx, thisVal, argsArr, parentEnv, selfFn, ctxObj) {
+    if (_execDepth >= 256) throw new RangeError("Maximum call stack size exceeded");
+    _execDepth++;
+    try {
+      return _execImpl(fnIdx, thisVal, argsArr, parentEnv, selfFn, ctxObj);
+    } finally {
+      _execDepth--;
     }
   }
 

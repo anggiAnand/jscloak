@@ -1,6 +1,7 @@
 "use strict";
 
 const { OPCODE_NAMES } = require("../vm_compiler");
+const { buildCImageValidator } = require("../vm_image");
 const {
   normalizeHardeningLevel,
   computeTableDigest,
@@ -13,6 +14,7 @@ const {
   emitOpaquePred,
   encryptEnvelopeBlob,
   buildMasterKeyMaterial,
+  normalizeAntiDebugPolicy,
   emitShareAReconstructC,
   buildDispatchPlan,
   emitAntiDebugC,
@@ -581,7 +583,7 @@ static int ${cname}(VMExecCtx *ctx) {
 
   const st = plan.stateIds;
   const adInit = adConfig
-    ? `  uint32_t _ad_tick = 0u;\n  uint32_t _ad_next = (((++vm->ad_call_seq % ${adConfig.callStride}u) == 0u) || vm->ad_strikes > 0u) ? 0u : ${adConfig.stepStride}u;\n`
+    ? `  uint32_t _ad_tick = 0u;\n  uint32_t _ad_next = (((++vm->ad_call_seq % ${adConfig.callStride}u) == 0u)) ? 0u : ${adConfig.stepStride}u;\n`
     : "";
   const adLoopCheck = adConfig
     ? `    if (_ad_tick >= _ad_next && jsc_ad_tick_check(vm, env, _ad_tick, &_ad_next, ${adConfig.stepStride}u)) { ctx.ret_val = NULL; break; }\n    _ad_tick++;\n`
@@ -675,7 +677,7 @@ static napi_value vm_exec(
 ) {
   napi_env env = vm->env;
   if (fn_idx >= vm->num_funcs) {
-    napi_throw_error(env, NULL, "E2");
+    napi_throw_error(env, "E0", "E0");
     return NULL;
   }
   VMFunc *fn = &vm->funcs[fn_idx];
@@ -773,7 +775,7 @@ ${flattenedExecFn}
 
 function emitBaselineSwitchExec(adConfig = null) {
   const adInit = adConfig
-    ? `  uint32_t _ad_tick = 0u;\n  uint32_t _ad_next = (((++vm->ad_call_seq % ${adConfig.callStride}u) == 0u) || vm->ad_strikes > 0u) ? 0u : ${adConfig.stepStride}u;\n`
+    ? `  uint32_t _ad_tick = 0u;\n  uint32_t _ad_next = (((++vm->ad_call_seq % ${adConfig.callStride}u) == 0u)) ? 0u : ${adConfig.stepStride}u;\n`
     : "";
   const adLoopCheck = adConfig
     ? `    if (_ad_tick >= _ad_next && jsc_ad_tick_check(vm, env, _ad_tick, &_ad_next, ${adConfig.stepStride}u)) { ret_val = NULL; goto done; }\n    _ad_tick++;\n`
@@ -791,7 +793,7 @@ static napi_value vm_exec(
 ) {
   napi_env env = vm->env;
   if (fn_idx >= vm->num_funcs) {
-    napi_throw_error(env, NULL, "E2");
+    napi_throw_error(env, "E0", "E0");
     return NULL;
   }
   VMFunc *fn = &vm->funcs[fn_idx];
@@ -846,8 +848,8 @@ static napi_value vm_exec(
         napi_get_and_clear_last_exception(env, &_ex); \\
       } else { \\
         napi_value _msg = NULL; \\
-        napi_create_string_utf8(env, "E1", 2, &_msg); \\
-        napi_create_type_error(env, NULL, _msg, &_ex); \\
+        napi_create_string_utf8(env, "E0", 2, &_msg); \\
+        napi_create_type_error(env, _msg, _msg, &_ex); \\
       } \\
       if (_ex != NULL) { \\
         if (try_sp > 0) { \\
@@ -1342,7 +1344,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       default: {
-        napi_throw_error(env, NULL, "E3");
+        napi_throw_error(env, "E0", "E0");
         ret_val = NULL;
         goto done;
       }
@@ -1362,7 +1364,8 @@ function buildNativeCSource(vmImageBuf, opcodes, rng, options = {}) {
   const level = normalizeHardeningLevel(options.vmHardening);
   const intense = level === "intense";
   const hardened = level !== "off";
-  const antiDebug = Boolean(options.antiDebug);
+  const antiDebugPolicy = normalizeAntiDebugPolicy(options.antiDebugPolicy, Boolean(options.antiDebug));
+  const antiDebug = antiDebugPolicy !== "off";
   const externalProof = options.externalProof || null;
 
   const plan = buildDispatchPlan(OPCODE_NAMES, opcodes, rng, level);
@@ -1388,7 +1391,7 @@ function buildNativeCSource(vmImageBuf, opcodes, rng, options = {}) {
   for (let i = 0; i < 256; i++) invH[sboxH[i]] = i;
 
   const tblDigest = computeTableDigest(invMain, invH);
-  const km = buildMasterKeyMaterial(rng, externalProof, tblDigest, 0);
+  const km = buildMasterKeyMaterial(rng, externalProof, tblDigest);
 
   // Encrypt h_src with hKey = SHA256("HS" || masterKey)
   const hSrcBuf = Buffer.from(H_SRC_JS, "utf8");
@@ -1441,6 +1444,18 @@ function buildNativeCSource(vmImageBuf, opcodes, rng, options = {}) {
   const adConfig = antiDebug
     ? { callStride: rng.int(3, 6), stepStride: rng.int(24, 52) }
     : null;
+  const bootstrapAdCheck = antiDebug
+    ? [
+        "  JSCEnvObservation ad_observation = jsc_env_probe();",
+        "  vm->ad_last_signals = ad_observation.signals;",
+        "  vm->ad_last_unavailable = ad_observation.unavailable;",
+        "  jsc_ad_diagnostic(ad_observation);",
+        "  if (jsc_ad_policy_rejects(ad_observation)) {",
+        "    vm->ad_poisoned = 1u;",
+        "    return 0;",
+        "  }",
+      ].join("\n") + "\n"
+    : "";
   const execImpl = hardened
     ? emitHardenedNativeHandlers(plan, rng, adConfig)
     : emitBaselineSwitchExec(adConfig);
@@ -1463,29 +1478,27 @@ static void jsc_memzero(void *p, size_t n) {
 #endif
 }
 
-${emitAntiDebugC(antiDebug, false, rng)}
+${emitAntiDebugC(antiDebugPolicy, false, rng)}
 
 static int jsc_ad_tick_check(VMState *vm, napi_env env, uint32_t step_tick, uint32_t *next_check, uint32_t stride) {
   if (!vm) return 0;
-  if (vm->ad_strikes >= 2u || vm->ad_poisoned) {
-    napi_throw_type_error(env, "ERR_JSC_ENV", "E0");
+  if (vm->ad_poisoned) {
+    napi_throw_type_error(env, "E0", "E0");
     return 1;
   }
-  if (step_tick < *next_check && vm->ad_strikes == 0u) return 0;
-  uint32_t r = jsc_runtime_tracer_check();
-  if (r != 0u) {
-    vm->ad_strikes++;
-    if (vm->ad_strikes == 1u) {
-      *next_check = step_tick + 2u;
-      return 0;
-    }
+  if (step_tick < *next_check) return 0;
+
+  JSCEnvObservation observation = jsc_env_probe();
+  vm->ad_last_signals = observation.signals;
+  vm->ad_last_unavailable = observation.unavailable;
+  jsc_ad_diagnostic(observation);
+
+  if (jsc_ad_policy_rejects(observation)) {
     vm->ad_poisoned = 1u;
-    vm->disp_xor ^= (r & 0xffu);
-    vm->run_salt ^= r;
-    napi_throw_type_error(env, "ERR_JSC_ENV", "E0");
+    napi_throw_type_error(env, "E0", "E0");
     return 1;
   }
-  vm->ad_strikes = 0u;
+
   *next_check = step_tick + stride + (vm->run_salt & 15u);
   return 0;
 }
@@ -1494,6 +1507,7 @@ static int jsc_ad_tick_check(VMState *vm, napi_env env, uint32_t step_tick, uint
   const initC = `
 ${emitCrc32C()}
 ${emitSha256C()}
+${buildCImageValidator()}
 
 static int jsc_verify_global_proxy_native(napi_env env) {
   napi_value global = NULL, obj_ctor = NULL, gopd_fn = NULL, fn_ctor = NULL, fn_proto = NULL, tostr_fn = NULL;
@@ -1567,7 +1581,7 @@ static int vm_bootstrap(VMState *vm, const uint8_t proof[32]) {
   napi_env env = vm->env;
   volatile uint32_t _kva = (uint32_t)((uintptr_t)vm ^ (uintptr_t)proof ^ 0x517cc1b7u);
   volatile uint32_t _kvb = (uint32_t)((uintptr_t)&env ^ 0x27220a95u);
-
+${bootstrapAdCheck}
   uint8_t kdf_in[72];
 ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   for (uint32_t i = 0; i < 32u; i++) {
@@ -1577,15 +1591,14 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   uint32_t c1 = jsc_crc32(JSC_INV, 256u);
   uint32_t c2 = jsc_crc32(JSC_H_INV, 256u);
   uint32_t tdig = c1 ^ jsc_rotl32(c2, 13u);
-  uint32_t pmask = jsc_env_probe();
   kdf_in[64] = (uint8_t)(tdig & 0xffu);
   kdf_in[65] = (uint8_t)((tdig >> 8) & 0xffu);
   kdf_in[66] = (uint8_t)((tdig >> 16) & 0xffu);
   kdf_in[67] = (uint8_t)((tdig >> 24) & 0xffu);
-  kdf_in[68] = (uint8_t)(pmask & 0xffu);
-  kdf_in[69] = (uint8_t)((pmask >> 8) & 0xffu);
-  kdf_in[70] = (uint8_t)((pmask >> 16) & 0xffu);
-  kdf_in[71] = (uint8_t)((pmask >> 24) & 0xffu);
+  kdf_in[68] = 0u;
+  kdf_in[69] = 0u;
+  kdf_in[70] = 0u;
+  kdf_in[71] = 0u;
 
   uint8_t mkey[32];
   jsc_sha256(kdf_in, 72u, mkey);
@@ -1643,12 +1656,21 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   }
   jsc_memzero(mkey, sizeof(mkey));
 
+  uint32_t validated_nc = 0u, validated_nf = 0u;
+  uint32_t validated_functions_off = 0u;
+  if (!jsc_validate_vm_image(plain + 16u + 256u, exp_ml, &validated_nc, &validated_nf, &validated_functions_off)) {
+    jsc_memzero(plain, (size_t)sizeof(JSC_BLOB));
+    free(plain);
+    return 0;
+  }
+
   memcpy(vm->disp_map, plain + 16u, 256u);
   vm->disp_xor = ${mbaConst32Expr(dispXor, "_kva", "_kvb", rng, intense)} & 0xffu;
   vm->run_salt = ${mbaConst32Expr(plan.runSalt, "_kva", "_kvb", rng, intense)};
 
   size_t off = 16u + 256u;
-  uint32_t nc = read_u32(plain + off); off += 4u;
+  uint32_t nc = validated_nc;
+  off += 4u;
   napi_value consts_arr, v_undef, v_null, v_false, v_true;
   napi_get_undefined(env, &v_undef);
   napi_get_null(env, &v_null);
@@ -1682,14 +1704,25 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   }
   napi_create_reference(env, consts_arr, 1, &vm->consts_ref);
 
-  vm->num_funcs = read_u32(plain + off); off += 4u;
+  vm->num_funcs = validated_nf;
+  off = 16u + 256u + validated_functions_off;
   vm->funcs = (VMFunc *)calloc(vm->num_funcs, sizeof(VMFunc));
+  if (vm->num_funcs > 0u && !vm->funcs) {
+    jsc_memzero(plain, (size_t)sizeof(JSC_BLOB));
+    free(plain);
+    return 0;
+  }
   for (uint32_t i = 0; i < vm->num_funcs; i++) {
     vm->funcs[i].num_params = read_u16(plain + off); off += 2u;
     vm->funcs[i].num_locals = read_u16(plain + off); off += 2u;
     uint32_t clen = read_u32(plain + off); off += 4u;
     vm->funcs[i].code_len = clen;
     vm->funcs[i].code = (uint8_t *)malloc(clen ? clen : 1u);
+    if (!vm->funcs[i].code) {
+      jsc_memzero(plain, (size_t)sizeof(JSC_BLOB));
+      free(plain);
+      return 0;
+    }
     if (clen) memcpy(vm->funcs[i].code, plain + off, clen);
     off += clen;
   }
@@ -1740,6 +1773,8 @@ enum {
   JSC_INIT_FAILED = 3
 };
 
+#define JSC_MAX_VM_EXEC_DEPTH 256u
+
 typedef struct EnvFrame {
   napi_ref slots_ref;
   struct EnvFrame *parent;
@@ -1773,10 +1808,12 @@ typedef struct {
   uint32_t run_salt;
   uint8_t init_state;
   uint8_t tearing_down;
-  uint8_t ad_strikes;
   uint8_t ad_poisoned;
   uint32_t ad_call_seq;
+  uint32_t ad_last_signals;
+  uint32_t ad_last_unavailable;
   uint32_t state_refs;
+  uint32_t exec_depth;
   uint32_t next_gen;
   uint8_t proof_hash[32];
   EnvFrame *alloc_head;
@@ -1899,8 +1936,8 @@ static int jsc_handle_fail(VMExecCtx *ctx) {
     napi_get_and_clear_last_exception(env, &_ex);
   } else {
     napi_value _msg = NULL;
-    napi_create_string_utf8(env, "E1", 2, &_msg);
-    napi_create_type_error(env, NULL, _msg, &_ex);
+    napi_create_string_utf8(env, "E0", 2, &_msg);
+    napi_create_type_error(env, _msg, _msg, &_ex);
   }
   if (_ex != NULL) {
     if (ctx->try_sp > 0u) {
@@ -2055,6 +2092,27 @@ ${preExecSupport}
 
 ${execImpl}
 
+static napi_value vm_exec_guarded(
+  VMState *vm,
+  uint32_t fn_idx,
+  napi_value this_val,
+  size_t argc,
+  const napi_value *argv,
+  EnvFrame *parent_env,
+  napi_value self_fn,
+  napi_value ctx_val
+) {
+  if (!vm) return NULL;
+  if (vm->exec_depth >= JSC_MAX_VM_EXEC_DEPTH) {
+    napi_throw_range_error(vm->env, NULL, "Maximum call stack size exceeded");
+    return NULL;
+  }
+  vm->exec_depth++;
+  napi_value result = vm_exec(vm, fn_idx, this_val, argc, argv, parent_env, self_fn, ctx_val);
+  vm->exec_depth--;
+  return result;
+}
+
 static napi_value vm_closure_cb(napi_env env, napi_callback_info info) {
   size_t argc = 0;
   napi_get_cb_info(env, info, &argc, NULL, NULL, NULL);
@@ -2084,7 +2142,7 @@ static napi_value vm_closure_cb(napi_env env, napi_callback_info info) {
   }
   napi_value self_fn = NULL;
   if (cctx->self_ref) napi_get_reference_value(env, cctx->self_ref, &self_fn);
-  napi_value res = vm_exec(vm, cctx->fn_idx, this_arg, argc, argv, cctx->parent_env, self_fn, NULL);
+  napi_value res = vm_exec_guarded(vm, cctx->fn_idx, this_arg, argc, argv, cctx->parent_env, self_fn, NULL);
   free(argv);
   if (!res) return NULL;
 
@@ -2105,7 +2163,7 @@ static napi_value vm_entry_call(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, args, NULL, &data);
   VMState *vm = (VMState *)data;
   if (argc < 1) {
-    napi_throw_type_error(env, NULL, "E4");
+    napi_throw_type_error(env, "E0", "E0");
     return NULL;
   }
   uint32_t fn_idx = 0;
@@ -2134,7 +2192,7 @@ static napi_value vm_entry_call(napi_env env, napi_callback_info info) {
     }
   }
 
-  napi_value res = vm_exec(vm, fn_idx, this_val, call_argc, call_argv, NULL, NULL, ctx_val);
+  napi_value res = vm_exec_guarded(vm, fn_idx, this_val, call_argc, call_argv, NULL, NULL, ctx_val);
   free(call_argv);
   return res;
 }
@@ -2234,15 +2292,15 @@ static napi_value vm_init_call(napi_env env, napi_callback_info info) {
   } while (0)
 
   if (!vm || vm->tearing_down) {
-    napi_throw_type_error(env, "ERR_JSC_TEARDOWN", "E0");
+    napi_throw_type_error(env, "E0", "E0");
     JSC_INIT_RET(NULL);
   }
   if (vm->init_state == JSC_INIT_IN_PROGRESS) {
-    napi_throw_type_error(env, "ERR_JSC_REENTRY", "E5");
+    napi_throw_type_error(env, "E0", "E0");
     JSC_INIT_RET(NULL);
   }
   if (vm->init_state == JSC_INIT_FAILED) {
-    napi_throw_type_error(env, "ERR_JSC_INIT_FAILED", "E0");
+    napi_throw_type_error(env, "E0", "E0");
     JSC_INIT_RET(NULL);
   }
   if (vm->init_state == JSC_INIT_READY) {
@@ -2251,7 +2309,7 @@ static napi_value vm_init_call(napi_env env, napi_callback_info info) {
     uint8_t diff = 0u;
     for (uint32_t i = 0u; i < 32u; i++) diff |= (uint8_t)(hash_tmp[i] ^ vm->proof_hash[i]);
     if (diff != 0u) {
-      napi_throw_type_error(env, "ERR_JSC_PROOF", "E0");
+      napi_throw_type_error(env, "E0", "E0");
       JSC_INIT_RET(NULL);
     }
     napi_value cached_fn = NULL;
@@ -2268,7 +2326,7 @@ static napi_value vm_init_call(napi_env env, napi_callback_info info) {
     if (napi_create_reference(env, args[0], 1, &vm->host_globals_ref) != napi_ok) {
       vm->init_state = JSC_INIT_FAILED;
       jsc_destroy_vm_resources(vm);
-      napi_throw_type_error(env, "ERR_JSC_INIT_FAILED", "E0");
+      napi_throw_type_error(env, "E0", "E0");
       JSC_INIT_RET(NULL);
     }
   } else if (!vm->host_globals_ref) {
@@ -2281,7 +2339,7 @@ static napi_value vm_init_call(napi_env env, napi_callback_info info) {
   if (!ok) {
     vm->init_state = JSC_INIT_FAILED;
     jsc_destroy_vm_resources(vm);
-    napi_throw_type_error(env, "ERR_JSC_INIT_FAILED", "E0");
+    napi_throw_type_error(env, "E0", "E0");
     JSC_INIT_RET(NULL);
   }
   memcpy(vm->proof_hash, hash_tmp, 32u);
