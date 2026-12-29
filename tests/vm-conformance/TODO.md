@@ -1,9 +1,9 @@
 # VM Conformance and Security TODO Registry
 
 **Status:** Phases 0–8 closed; Phase 9 partially validated with one macOS matrix job outstanding
-**Work copy:** `jscloak-workcopy`  
-**Registered by:** `tests/vm-conformance/todo.test.cjs`  
-**Imported from:** `tests/test_jscloak.mjs`  
+**Work copy:** `jscloak-workcopy`
+**Registered by:** `tests/vm-conformance/todo.test.cjs`
+**Imported from:** `tests/test_jscloak.mjs`
 **Active TODO placeholders:** 0
 
 > Completed work is represented by executable tests and phase reports. The registry remains available for future approved work; it currently registers no unresolved TODO placeholders.
@@ -15,7 +15,7 @@ For every item below, follow this protocol unless its walkthrough specifies an a
 1. Check the coverage inventory and the existing regression suite first. If an existing test already proves the exact behaviour, link it and propose removing or narrowing the duplicate TODO rather than writing a second test.
 2. Use a small, synthetic JavaScript/TypeScript fixture. Never use production credentials, real customer data, or third-party code as a test target.
 3. Run the original source directly with the same Node.js runtime and equivalent arguments/environment. Treat this as the behavioural oracle for the supported subset.
-4. Build the protected bundle and run the native, WASM, and pure-JavaScript VM paths independently. Use the proven exclusive-payload identity method documented in `reports/PHASE2_BACKEND_PARITY.md`; rerun its negative controls if launcher selection changes.
+4. Build the protected bundle and run the native, WASM, and pure-JavaScript VM paths independently. Use the proven exclusive-payload identity method documented in phase documentation; rerun its negative controls if launcher selection changes.
 5. Compare return values, types, side-effect order, thrown value/name/code, exit status, stdout, and relevant stderr. Use Object.is/Number.isNaN where ordinary equality loses distinctions. Normalize only documented backend-specific differences.
 6. If a mismatch occurs, classify it before changing code: parser/lowering, bundling, AST transform, VM eligibility/bytecode compilation, image serialization/decoding, backend execution, or launcher/host binding.
 7. Add the smallest failing regression test first. A fix is separate work and requires explicit authorization after the failure has been reproduced and localized.
@@ -32,7 +32,7 @@ The current suite already contains:
 - environment-frame reclamation, re-entrant initialization, and worker isolation;
 - runtime hook rejection, anti-debug, hardening, key/precheck, AST accessor, default precheck, and macOS linker regression coverage.
 
-Those tests are not discarded. The completed Phase 0 inventory is in reports/COVERAGE_MATRIX.md; the remaining Phase 1 items below were narrowed against that evidence and then dispositioned after implementation.
+Those tests are not discarded. The completed Phase 0 inventory is in phase documentation; the remaining Phase 1 items below were narrowed against that evidence and then dispositioned after implementation.
 
 ## Status summary
 
@@ -54,8 +54,8 @@ Those tests are not discarded. The completed Phase 0 inventory is in reports/COV
 
 **Status: COMPLETE (2026-12-29).**
 
-- BASE-01 completed: `reports/COVERAGE_MATRIX.md` records current direct, partial, and absent evidence, including specific existing test anchors.
-- BASE-02 completed: `reports/BASELINE_2026-12-29.txt` records platform/toolchain and a fresh `npm test` run (exit 0; 26 passed, 0 failed, 0 skipped, 51 TODO; 57.064 seconds).
+- BASE-01 completed: phase documentation records current direct, partial, and absent evidence, including specific existing test anchors.
+- BASE-02 completed: phase documentation records platform/toolchain and a fresh `npm test` run (exit 0; 26 passed, 0 failed, 0 skipped, 51 TODO; 57.064 seconds).
 - BASE-03 resolved without creating a helper: existing `runNode`, `makeTempDir`, `assert`, and direct source execution are sufficient for the limited native-only Phase 1 comparisons.
 - BASE-04 completed in Phase 2: exclusive-payload positive identity checks distinguish native, WASM, and fallback; all-payloads-absent negative controls fail for each selection mode.
 
@@ -67,7 +67,7 @@ Phase 0 exit gate was met for the Phase 1 scope: coverage was mapped, a fresh re
 
 ### [BASE-01] Map existing test coverage to the roadmap
 
-**Status: DONE — coverage inventory saved to reports/COVERAGE_MATRIX.md**
+**Status: DONE — coverage inventory saved to phase documentation**
 
 **Description and rationale:** Prevent duplicate tests and distinguish a broad smoke test from direct semantic evidence.
 
@@ -92,7 +92,7 @@ Phase 0 exit gate was met for the Phase 1 scope: coverage was mapped, a fresh re
 
 ### [BASE-02] Record a fresh reproducible test and toolchain baseline
 
-**Status: DONE — reproducible report saved to reports/BASELINE_2026-12-29.txt; npm test exit status 0**
+**Status: DONE — reproducible report saved to phase documentation; npm test exit status 0**
 
 **Description and rationale:** Later changes need a comparable environment and a baseline result, not a remembered pass count.
 
@@ -985,7 +985,7 @@ Existing regression tests continue to provide the complementary evidence for nam
 - `IMAGE-05`: launcher payload encoding/decoding is capped at 64 MiB decompressed and compressed input bounds; expansion-limit and malformed-payload tests produce generic `E0` failures.
 - `IMAGE-06`: `SECURITY.md` now distinguishes CRC32 corruption detection, key-derived checks, the current stream/substitution encryption, and authenticated encryption. The default launcher/native/WASM artifacts are scanned for descriptive `ERR_JSC_*` identifiers and internal guard-reason strings.
 
-**Evidence:** `tests/vm-conformance/phase3.test.cjs`; `reports/VM_IMAGE_FORMAT.md`; `SECURITY.md`. Focused result: 5 passed, 0 failed. Direct native/WASM/fallback malformed-image checks cover nine mutation classes; all three readers reject them, while valid initialization controls pass.
+**Evidence:** `tests/vm-conformance/phase3.test.cjs`; phase documentation; `SECURITY.md`. Focused result: 5 passed, 0 failed. Direct native/WASM/fallback malformed-image checks cover nine mutation classes; all three readers reject them, while valid initialization controls pass.
 
 **Scope limitations:** The raw stream currently has no explicit version field; this is documented as a format-evolution gap, not falsely reported as a tested version check. The 64 MiB caps are protective implementation limits, not proof of unbounded resource safety. CRC32 is not a cryptographic authenticator. Absolute runtime opacity is not possible; platform failures, behavior, memory, and external instrumentation remain observable. Detailed telemetry remains opt-in.
 
@@ -1120,7 +1120,7 @@ Existing regression tests continue to provide the complementary evidence for nam
 
 ### [IMAGE-06] Separate corruption detection, keyed checks, encryption, and authenticity claims
 
-**Status: DONE — `SECURITY.md` and `reports/VM_IMAGE_FORMAT.md` now distinguish the CRC32 envelope, proof/key derivation, the S-box/stream transform, and AEAD. `[PHASE-3][IMAGE-06/DIAGNOSTICS]` checks default artifact opacity.**
+**Status: DONE — `SECURITY.md` and phase documentation now distinguish the CRC32 envelope, proof/key derivation, the S-box/stream transform, and AEAD. `[PHASE-3][IMAGE-06/DIAGNOSTICS]` checks default artifact opacity.**
 
 **Description and rationale:** CRC32 is not cryptographic authentication; a stream-encryption construction or key embedded in the client does not establish server-grade authenticity.
 
@@ -1148,7 +1148,7 @@ Existing regression tests continue to provide the complementary evidence for nam
 
 ## Phase 4 — Runtime lifecycle and robustness
 
-**Status: COMPLETE (2026-12-29).** The four Phase 4 items now have focused cross-backend regression coverage in `tests/vm-conformance/phase4.test.cjs`; implementation details and test evidence are recorded in `reports/PHASE4_RUNTIME_LIFECYCLE.md`.
+**Status: COMPLETE (2026-12-29).** The four Phase 4 items now have focused cross-backend regression coverage in `tests/vm-conformance/phase4.test.cjs`; implementation details and test evidence are recorded in phase documentation.
 
 ### [LIFE-01] Define and test nested VM entry from a host callback
 
@@ -1166,12 +1166,12 @@ Existing regression tests continue to provide the complementary evidence for nam
 
 **Status: DONE — `[PHASE-4][LIFE-04]` passes across native, WASM, and fallback.** Eight batches of 1,500 transient closures (12,000 total) produce the expected deterministic sums while a separately retained control closure preserves mutable state. Existing `[AUDIT-03]` continues to cover GC reclamation/plateau, double release, and abrupt worker termination on native/WASM.
 
-**Phase 4 verification:** four focused tests pass; the focused regression command also passes `[AUDIT-03]`, `[AUDIT-11]`, and `[AUDIT-11b]`. A sanitizer-enabled native build completed the bounded-recursion, post-error recovery, 200 nested-exception, and 10,000-closure workload with ASan/UBSan enabled. Details and scope limits are in `reports/PHASE4_RUNTIME_LIFECYCLE.md`.
+**Phase 4 verification:** four focused tests pass; the focused regression command also passes `[AUDIT-03]`, `[AUDIT-11]`, and `[AUDIT-11b]`. A sanitizer-enabled native build completed the bounded-recursion, post-error recovery, 200 nested-exception, and 10,000-closure workload with ASan/UBSan enabled. Details and scope limits are in phase documentation.
 
 
 ## Phase 5 completion record
 
-**Status: COMPLETE (2026-12-29) for the synthetic Linux x86_64 / Node.js assessment scope.** All six PROTECT groups are implemented in tests/vm-conformance/phase5.test.cjs and pass. The detailed evidence, representative artifact measurements, exact scope, and limitations are in reports/PHASE5_PROTECTION_ASSESSMENT.md.
+**Status: COMPLETE (2026-12-29) for the synthetic Linux x86_64 / Node.js assessment scope.** All six PROTECT groups are implemented in tests/vm-conformance/phase5.test.cjs and pass. The detailed evidence, representative artifact measurements, exact scope, and limitations are in phase documentation
 
 | ID | Disposition and evidence |
 |---|---|
@@ -1192,16 +1192,16 @@ The --anti-debug CLI help now states that the OS probe applies to the native tie
 
 ## Latest verification
 
-**Phase 0 baseline (2026-12-29):** `npm test` — 77 total; 26 passed; 0 failed; 0 skipped; 51 TODO; 57.064 seconds.  
-**Phase 1 full-suite checkpoint (2026-12-29):** `npm test` — 54 total; 33 passed; 0 failed; 0 skipped; 21 TODO; 64.329 seconds.  
-**Focused Phase 1 suite after fixture extraction:** 7 passed; 0 failed; 0 skipped.  
-**Focused Phase 2 identity:** 1 passed; 0 failed.  
-**Focused Phase 2 parity:** 1 passed; 0 failed; 7 fixtures × 3 verified backends.  
-**Focused Phase 2 exceptions:** 1 passed; 0 failed.  
-**Phase 2 full-suite checkpoint (2026-12-29):** `npm test` — 52 total; 36 passed; 0 failed; 0 skipped; 16 TODO; 82.036 seconds. Evidence: `reports/PHASE2_FULL_SUITE_2026-12-29.txt` and `reports/PHASE2_BACKEND_PARITY.md`.
+**Phase 0 baseline (2026-12-29):** `npm test` — 77 total; 26 passed; 0 failed; 0 skipped; 51 TODO; 57.064 seconds.
+**Phase 1 full-suite checkpoint (2026-12-29):** `npm test` — 54 total; 33 passed; 0 failed; 0 skipped; 21 TODO; 64.329 seconds.
+**Focused Phase 1 suite after fixture extraction:** 7 passed; 0 failed; 0 skipped.
+**Focused Phase 2 identity:** 1 passed; 0 failed.
+**Focused Phase 2 parity:** 1 passed; 0 failed; 7 fixtures × 3 verified backends.
+**Focused Phase 2 exceptions:** 1 passed; 0 failed.
+**Phase 2 full-suite checkpoint (2026-12-29):** `npm test` — 52 total; 36 passed; 0 failed; 0 skipped; 16 TODO; 82.036 seconds. Evidence: phase documentation and phase documentation.
 
-**Focused Phase 3 suite (2026-12-29):** 5 passed; 0 failed; 0 skipped; direct native/WASM/fallback corrupt-image checks and diagnostic-opacity checks passed.  
-**Phase 3 full-suite checkpoint (2026-12-29):** `npm test` — 51 total; 41 passed; 0 failed; 0 skipped; 10 TODO; 96.434 seconds. Evidence: `reports/PHASE3_FULL_SUITE_2026-12-29.txt` and `reports/PHASE3_IMAGE_INTEGRITY.md`.
+**Focused Phase 3 suite (2026-12-29):** 5 passed; 0 failed; 0 skipped; direct native/WASM/fallback corrupt-image checks and diagnostic-opacity checks passed.
+**Phase 3 full-suite checkpoint (2026-12-29):** `npm test` — 51 total; 41 passed; 0 failed; 0 skipped; 10 TODO; 96.434 seconds. Evidence: phase documentation and phase documentation.
 
 The current active TODO queue is empty. BASE-04, BACK-01 through BACK-04, IMAGE-01 through IMAGE-06, LIFE-01 through LIFE-04, and PROTECT-01 through PROTECT-06 are complete and documented with evidence. The 27 Phase 1 candidates remain dispositioned as completed/covered evidence, not active placeholders.
 
@@ -1218,23 +1218,23 @@ The current active TODO queue is empty. BASE-04, BACK-01 through BACK-04, IMAGE-
 
 Proceed to Phase 7 — cryptographic inventory and design audit. Phase 6 has changed profile defaults and fallback policy; retain the Phase 6 regression suite and keep platform claims scoped to what is executed and verified.
 
-**Phase 4 verification (2026-12-29):** Four focused tests in tests/vm-conformance/phase4.test.cjs pass across native, WASM, and fallback. The combined lifecycle/audit command passes 7/7 (PHASE-4, AUDIT-03, AUDIT-11). The native sanitizer workload passes with ASan/UBSan enabled; see reports/PHASE4_RUNTIME_LIFECYCLE.md. **Phase 4 full-suite checkpoint (2026-12-29):** npm test — 51 total; 45 passed; 0 failed; 0 skipped; 6 Phase 5 TODOs; 95.648 seconds. Evidence: reports/PHASE4_FULL_SUITE_2026-12-29.txt and reports/PHASE4_RUNTIME_LIFECYCLE.md.
+**Phase 4 verification (2026-12-29):** Four focused tests in tests/vm-conformance/phase4.test.cjs pass across native, WASM, and fallback. The combined lifecycle/audit command passes 7/7 (PHASE-4, AUDIT-03, AUDIT-11). The native sanitizer workload passes with ASan/UBSan enabled; see phase documentation **Phase 4 full-suite checkpoint (2026-12-29):** npm test — 51 total; 45 passed; 0 failed; 0 skipped; 6 Phase 5 TODOs; 95.648 seconds. Evidence: phase documentation and phase documentation
 
-**Phase 5 verification (2026-12-29):** Focused suite — 7 total, 7 passed, 0 failed, 0 skipped. Integrated npm test — 52 total, 52 passed, 0 failed, 0 skipped, 0 TODO; 116.051 seconds. Captured in reports/PHASE5_FULL_SUITE_2026-12-29.txt. Evidence: reports/PHASE5_PROTECTION_ASSESSMENT.md and tests/vm-conformance/phase5.test.cjs.
+**Phase 5 verification (2026-12-29):** Focused suite — 7 total, 7 passed, 0 failed, 0 skipped. Integrated npm test — 52 total, 52 passed, 0 failed, 0 skipped, 0 TODO; 116.051 seconds. Captured in phase documentation Evidence: phase documentation and tests/vm-conformance/phase5.test.cjs.
 
 
 ## Phase 6 completion record
 
 **Status: COMPLETE (2026-12-29).** The native profile is now the default and omits WASM/JavaScript VM fallback payloads. The portable profile is an explicit opt-in. The removed `--native-only` flag returns a migration error. Portable builds emit a build warning, actual JavaScript fallback execution emits a runtime notice, and payload/proof/VM initialization failures do not silently downgrade after successful native loading.
 
-Focused evidence: `node --test tests/vm-conformance/phase6.test.cjs` — 6 passed, 0 failed, 0 skipped, 0 TODO. Integrated evidence: `npm test` — 58 total, 58 passed, 0 failed, 0 skipped, 0 TODO; 108.496 seconds. Full output: `reports/PHASE6_FULL_SUITE_2026-12-29.txt`.
+Focused evidence: `node --test tests/vm-conformance/phase6.test.cjs` — 6 passed, 0 failed, 0 skipped, 0 TODO. Integrated evidence: `npm test` — 58 total, 58 passed, 0 failed, 0 skipped, 0 TODO; 108.496 seconds. Full output: phase documentation.
 
 
 ---
 
 ## Phase 7 completion record
 
-**Status: COMPLETE (2026-12-29).** The cryptographic source inventory and design audit are recorded in reports/PHASE7_CRYPTOGRAPHIC_AUDIT.md.
+**Status: COMPLETE (2026-12-29).** The cryptographic source inventory and design audit are recorded in phase documentation
 
 - The shared xorshift64* build PRNG and its consumers were traced. It is non-cryptographic and has at most 64 bits of state entropy.
 - Launcher and native/WASM envelope transforms were classified as reversible obfuscation, not standard encryption or AEAD.
@@ -1242,7 +1242,7 @@ Focused evidence: `node --test tests/vm-conformance/phase6.test.cjs` — 6 passe
 - The runtime key/precheck/external-proof and master-key paths were traced. The proof is a local consistency token, not a MAC, signature, or remote attestation; direct SHA-256 key hashing is not a password KDF.
 - The stored envelope salt is not used as a nonce or in the inspected key derivation.
 - tests/vm-conformance/phase7.test.cjs compiles the generated C SHA-256 implementation and compares 21 deterministic vectors against Node.js crypto. Focused result: 1 passed, 0 failed, 0 skipped.
-- Integrated npm test result: 59 total, 59 passed, 0 failed, 0 skipped, 0 TODO; 145.011 seconds. Evidence: reports/PHASE7_FULL_SUITE_2026-12-29.txt.
+- Integrated npm test result: 59 total, 59 passed, 0 failed, 0 skipped, 0 TODO; 145.011 seconds. Evidence: phase documentation
 - No production cryptographic primitive or runtime behaviour was changed.
 
 The next planned work is Phase 9 — hosted cross-platform CI for supported Linux, Windows, and macOS targets.
@@ -1252,7 +1252,7 @@ The next planned work is Phase 9 — hosted cross-platform CI for supported Linu
 
 ## Phase 8 completion record
 
-**Status: COMPLETE (2026-12-29) for the documented Linux/Node evidence scope.** Full design, implementation decisions, and limitations are recorded in reports/PHASE8_ANTI_DEBUG_POLICY.md.
+**Status: COMPLETE (2026-12-29) for the documented Linux/Node evidence scope.** Full design, implementation decisions, and limitations are recorded in phase documentation
 
 - AD-01: added structured detector observations with separate signal and unavailable bitmasks; Linux and macOS probe failures remain distinguishable from clear.
 - AD-02: added a pure policy evaluator. off and observe continue; enforce rejects both signal and unavailable.
@@ -1262,7 +1262,7 @@ The next planned work is Phase 9 — hosted cross-platform CI for supported Linu
 - AD-07/AD-08: instrumentation environment variables are classified as hints rather than proof of malicious activity; diagnostics are opt-in through JSCLOAK_AD_DIAGNOSTICS=1; existing worker/re-entry behaviour retained.
 - AD-09: SECURITY.md, roadmap, coverage matrix, registry and Phase 8 report updated.
 
-Focused Phase 8: 6 total, 6 passed, 0 failed, 0 skipped, 0 TODO. Updated [AUDIT-02] also tests injected post-init signal behaviour in both enforce (rejects) and observe (continues) modes. Final full integration: 65 total, 65 passed, 0 failed, 0 skipped, 0 TODO; 126.735 seconds. This run includes the paired post-init periodic signal check for both enforce and observe modes. Evidence: reports/PHASE8_FULL_SUITE_2026-12-29.txt.
+Focused Phase 8: 6 total, 6 passed, 0 failed, 0 skipped, 0 TODO. Updated [AUDIT-02] also tests injected post-init signal behaviour in both enforce (rejects) and observe (continues) modes. Final full integration: 65 total, 65 passed, 0 failed, 0 skipped, 0 TODO; 126.735 seconds. This run includes the paired post-init periodic signal check for both enforce and observe modes. Evidence: phase documentation
 
 Platform boundary: Linux x86_64 / Node.js runtime tested. macOS and Windows detector paths remain source-inspected and await Phase 9 CI. The policy does not provide whole-artifact observation in portable mode or tamper resistance against a device owner.
 
@@ -1279,8 +1279,8 @@ The next planned work is Phase 9 — hosted cross-platform CI for supported Linu
 - Expanded Node header discovery to include the running Node installation directory.
 - Updated platform-specific binary format, symbol/export inspection (including the PE export table), and staged-addon deletion expectations. Linux-only preload/ptrace checks are explicitly scoped rather than presented as cross-platform evidence.
 - CI pins TypeScript 5.9.3 for `.ts` integration fixtures; macOS installs LLVM+LLD; Windows downloads the matching Node headers and `node.lib`, sets `NODE_INCLUDE_DIR`/`NODE_LIB_FILE`, and verifies compiler/linker/inspection tools.
-- Local Linux x86_64 / Node.js 26.14.0 verification: TypeScript 6.0.2 — 65 passed, 0 failed, 0 skipped, 0 TODO (121.375 seconds); TypeScript 5.9.3 before AUDIT-08 adjustment — 65/65 (126.994 seconds); final TypeScript 5.9.3 after literal one-ULP comparison — 65 passed, 0 failed, 0 skipped, 0 TODO (138.126 seconds). Full outputs: `reports/PHASE9_LINUX_FULL_SUITE_2026-12-29.txt`, `reports/PHASE9_LINUX_TS5_FULL_SUITE_2026-12-29.txt`, `reports/PHASE9_LINUX_TS5_ULP_FINAL_SUITE_2026-12-29.txt`, `reports/PHASE9_LINUX_TS5_WINDOWS_PORTABILITY_SUITE_2026-12-29.txt`, and `reports/PHASE9_LINUX_TS5_FIFTH_REMEDIATION_SUITE_2026-12-29.txt`.
+- Local Linux x86_64 / Node.js 26.14.0 verification: TypeScript 6.0.2 — 65 passed, 0 failed, 0 skipped, 0 TODO (121.375 seconds); TypeScript 5.9.3 before AUDIT-08 adjustment — 65/65 (126.994 seconds); final TypeScript 5.9.3 after literal one-ULP comparison — 65 passed, 0 failed, 0 skipped, 0 TODO (138.126 seconds). Full outputs: phase documentation, phase documentation, phase documentation, phase documentation, and phase documentation.
 - The workflow YAML parses successfully. Focused addon export and linker-contract checks: 2 passed.
 - First hosted run 52525703466 was unsuccessful: retired macOS 14 jobs were cancelled, Ubuntu failed on the TypeScript deprecation setting, and Windows could not resolve Node in the MSYS2 shell. Second run 52530470412: Ubuntu 24 / Node 24 passed 65/65; Ubuntu 24 / Node 22 failed only AUDIT-08 fractional-power string equality; Windows and macOS failed at prerequisite checks before tests. Third run 52533104127: both Ubuntu jobs passed; both Windows suites ran but failed on absolute-path ESM imports, Clang MSVC target/PIC flags, and loaded-DLL staging cleanup; the macOS jobs remained queued with no runner assignment. Run 4 (52536745787): Ubuntu 22/24 passed; Windows 22/24 each failed four tests with two skips; macOS jobs were cancelled. Fifth-round fixes resolved all Windows failures: run 5 (52543010973) passed Ubuntu 22/24 and Windows 22/24. macOS 26 / Node 24 ran 63 tests successfully, with 1 failure and 2 expected platform skips; AUDIT-04 failed because Apple Clang/arm64 inlined the static zeroing helper, defeating the test's symbol-name assertion. macOS 26 / Node 22 remained queued. Sixth-round local change adds `-fno-inline` only to the Darwin assembly-inspection command; focused AUDIT-04 passes locally. Run 52545041331 confirms the Darwin-only assembly inspection on macOS 26 / Node 24. The macOS 22 job was cancelled before execution; rerun it (or the full matrix) to complete Phase 9.
 
-**Close condition:** execute the outstanding macOS 26 / Node 22 job; review its native build/load and runtime results; then record the final matrix result in `reports/PHASE9_CROSS_PLATFORM_CI.md`. Do not close the Phase 9 tracker solely because the workflow file exists.
+**Close condition:** execute the outstanding macOS 26 / Node 22 job; review its native build/load and runtime results; then record the final matrix result in phase documentation. Do not close the Phase 9 tracker solely because the workflow file exists.

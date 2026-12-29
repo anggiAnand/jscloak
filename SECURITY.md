@@ -49,7 +49,6 @@ These mechanisms should be described as reversible obfuscation and integrity che
 
 The generated C SHA-256 implementation was compared with Node.js crypto over 21 deterministic vectors, including padding boundaries and the master-key input length. All tested vectors matched. This validates those vectors only; it does not certify the custom transformations around the hash.
 
-See [reports/PHASE7_CRYPTOGRAPHIC_AUDIT.md](reports/PHASE7_CRYPTOGRAPHIC_AUDIT.md).
 
 ## 4. Anti-debug policy
 
@@ -69,7 +68,6 @@ Detection, policy evaluation, and VM key derivation are separate. Detector resul
 
 These checks are bypassable by a process owner, kernel-level instrumentation, a modified runtime, or a patched artifact. They are signals, not a security perimeter.
 
-See [reports/PHASE8_ANTI_DEBUG_POLICY.md](reports/PHASE8_ANTI_DEBUG_POLICY.md).
 
 ## 5. Runtime and VM hardening
 
@@ -85,9 +83,7 @@ The raw VM image and decompressed payload output are each bounded at 64 MiB in t
 
 The lifecycle tests cover selected recursion, re-entry, cleanup, and concurrent invocation cases, including a 256-active-invocation limit. These are bounded test results, not proof of general memory safety, full ECMAScript conformance, or absence of all resource-exhaustion conditions.
 
-See [reports/PHASE3_IMAGE_INTEGRITY.md](reports/PHASE3_IMAGE_INTEGRITY.md), [reports/PHASE4_RUNTIME_LIFECYCLE.md](reports/PHASE4_RUNTIME_LIFECYCLE.md), and [reports/VM_IMAGE_FORMAT.md](reports/VM_IMAGE_FORMAT.md).
-
-## 7. Cross-platform evidence
+## 7. Cross-platform validation
 
 The hosted matrix currently provides successful complete-suite results for:
 
@@ -97,19 +93,6 @@ The hosted matrix currently provides successful complete-suite results for:
 
 The macOS 26 / Node.js 22 job in the latest hosted run was cancelled before execution. It is not a passing result. Local Linux regression evidence and platform-specific skips must not be represented as runtime validation on other operating systems.
 
-The latest run is [52545041331](https://github.com/anggiAnand/jscloak/actions/runs/52545041331). See [reports/PHASE9_CROSS_PLATFORM_CI.md](reports/PHASE9_CROSS_PLATFORM_CI.md) for the matrix history and remaining validation work.
-
-## 8. Assessment reports
-
-The following reports contain phase-specific evidence and implementation notes:
-
-- [Phase 2 — Backend parity](reports/PHASE2_BACKEND_PARITY.md)
-- [Phase 3 — Image integrity](reports/PHASE3_IMAGE_INTEGRITY.md)
-- [Phase 4 — Runtime lifecycle](reports/PHASE4_RUNTIME_LIFECYCLE.md)
-- [Phase 5 — Protection assessment](reports/PHASE5_PROTECTION_ASSESSMENT.md)
-- [Phase 6 — Build profiles](reports/PHASE6_BUILD_PROFILES.md)
-- [Phase 7 — Cryptographic audit](reports/PHASE7_CRYPTOGRAPHIC_AUDIT.md)
-- [Phase 8 — Anti-debug policy](reports/PHASE8_ANTI_DEBUG_POLICY.md)
-- [Phase 9 — Cross-platform CI](reports/PHASE9_CROSS_PLATFORM_CI.md)
+The latest recorded run is [52545041331](https://github.com/anggiAnand/jscloak/actions/runs/52545041331). The macOS 26 / Node.js 22 job remains unverified because it was cancelled before execution.
 
 **Operational conclusion:** The native profile removes the portable VM fallback representations, but its native binary remains extractable and the running process remains observable. The portable profile improves compatibility by including additional execution tiers, including a JavaScript fallback that is more directly inspectable. Neither profile protects secrets or authoritative decisions placed on a client-controlled machine.
