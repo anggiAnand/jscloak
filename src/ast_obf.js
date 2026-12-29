@@ -501,6 +501,18 @@ function encryptModuleConstants(source, filePath, rng, factory) {
         return f.updatePropertyAssignment(node, nameNode, ts.visitNode(node.initializer, visit));
       }
 
+      if (
+        (ts.isMethodDeclaration(node) ||
+          ts.isGetAccessorDeclaration(node) ||
+          ts.isSetAccessorDeclaration(node) ||
+          ts.isPropertyDeclaration(node)) &&
+        !ts.isComputedPropertyName(node.name)
+      ) {
+        // Non-computed member names are syntax-level property keys, not constants.
+        // Encrypting numeric/string names would replace a PropertyName with a call expression.
+        return ts.visitEachChild(node, (child) => (child === node.name ? child : visit(child)), context);
+      }
+
       if (ts.isCaseClause(node)) {
         // Keep switch case literals intact so switch dispatch stays valid
         return f.updateCaseClause(

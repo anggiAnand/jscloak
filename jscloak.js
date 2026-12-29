@@ -17,7 +17,10 @@ const {
   flattenModuleControlFlow,
 } = require("./src/ast_obf");
 const { compileBundleToVM, createOpcodeTable } = require("./src/vm_compiler");
-const { normalizeHardeningLevel } = require("./src/runtime/vm_hardening");
+const {
+  normalizeHardeningLevel,
+  normalizeAntiDebugPolicy,
+} = require("./src/runtime/vm_hardening");
 const {
   ToolchainUnavailableError,
   compileNativeNodeAddon,
@@ -38,7 +41,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     compiler = null,
     compileNative = true,
     compileWasm = true,
-    nativeOnly = false,
+    profile = "native",
     useVm = true,
     selective = false,
     vmOnly = [],
@@ -46,6 +49,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     targetContext = "cjs",
     vmHardening = "standard",
     antiDebug = false,
+    antiDebugPolicy = null,
     keySecret = null,
     keyEnv = "JSCLOAK_KEY",
     precheckFile = null,
@@ -60,12 +64,36 @@ function protectProject(entryFile, outputFile, options = {}) {
   } = options;
 
   const hardeningLevel = normalizeHardeningLevel(vmHardening);
+  const normalizedProfile = String(profile || "native").toLowerCase();
+  if (normalizedProfile !== "native" && normalizedProfile !== "portable") {
+    throw new Error(`Invalid build profile '${profile}'. Expected 'native' or 'portable'.`);
+  }
+  const nativeOnly = normalizedProfile === "native" && useVm;
+  const effectiveProfile = useVm ? normalizedProfile : "ast";
+  const resolvedAntiDebugPolicy = normalizeAntiDebugPolicy(antiDebugPolicy, Boolean(antiDebug));
+
+  if (resolvedAntiDebugPolicy !== "off" && !useVm) {
+    throw new Error("Anti-debug policy requires at least one function in the VM runtime; AST-only builds cannot enforce or observe it.");
+  }
+  if (resolvedAntiDebugPolicy === "enforce" && effectiveProfile !== "native") {
+    throw new Error("Anti-debug policy 'enforce' requires the native profile; portable tiers cannot provide whole-artifact enforcement.");
+  }
+  if (resolvedAntiDebugPolicy === "observe" && effectiveProfile === "portable" && !compileNative) {
+    throw new Error("Anti-debug policy 'observe' requires a native tier in portable builds; remove --no-compile or use policy 'off'.");
+  }
 
   if (nativeOnly && !compileNative) {
-    throw new Error("--native-only cannot be combined with --no-compile");
+    throw new Error("The native profile requires native compilation; use --profile portable to permit fallback tiers");
   }
-  if (nativeOnly && !useVm) {
-    throw new Error("--native-only cannot be combined with --no-vm");
+  if (effectiveProfile === "portable") {
+    console.error(
+      "[!] Warning: portable profile embeds a JavaScript fallback that can be extracted and inspected from the local artifact."
+    );
+  }
+  if (resolvedAntiDebugPolicy === "observe" && effectiveProfile === "portable") {
+    console.error(
+      "[!] Notice: anti-debug observation applies only while the native VM tier is selected; WASM and JavaScript fallback execution are not observed."
+    );
   }
 
   const buildSeed =
@@ -164,13 +192,16 @@ function protectProject(entryFile, outputFile, options = {}) {
       selectiveWarnings: [],
     };
   }
+  if (resolvedAntiDebugPolicy !== "off" && vmResult.numFunctions === 0) {
+    throw new Error("Anti-debug policy requires at least one function in the VM runtime; no VM functions were generated.");
+  }
 
-  // If --native-only, verify everything compiled into VM before building .node
+  // The native profile requires every module to execute through the native VM.
   if (nativeOnly) {
     const missingVm = processedModules.filter((m) => m.vmEntryFnId === null);
     if (missingVm.length > 0) {
       throw new Error(
-        `--native-only requires all modules to compile into the native VM; ` +
+        `The native profile requires all modules to compile into the native VM; ` +
           `non-VM module(s): ${missingVm.map((m) => m.relPath).join(", ")}`
       );
     }
@@ -194,7 +225,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     }
   }
 
-  // Pre-build encrypted bundle metadata & cryptographic host proof for KDF binding
+  // Pre-build bundle metadata and a local runtime-consistency token
   const hasKeyCheck = keySecret !== null && keySecret !== undefined;
   const effectiveKeyEnv = hasKeyCheck ? (keyEnv || "JSCLOAK_KEY") : null;
   const expectedTarget = compileNative && vmResult.numFunctions > 0
@@ -203,6 +234,7 @@ function protectProject(entryFile, outputFile, options = {}) {
   const bundleMeta = createBundleMeta({
     entryId: lowered.entryId,
     modules: processedModules,
+    profile: effectiveProfile,
     nativeOnly,
     target: expectedTarget,
     keyEnv: effectiveKeyEnv,
@@ -222,19 +254,19 @@ function protectProject(entryFile, outputFile, options = {}) {
       nativeResult = compileNativeNodeAddon(vmResult.vmImage, vmResult.opcodes, rng, {
         compiler,
         vmHardening: hardeningLevel,
-        antiDebug,
+        antiDebugPolicy: resolvedAntiDebugPolicy,
         externalProof: proofBundle.externalProof,
       });
       if (!quiet) {
         const kb = (nativeResult.nodeBytes.length / 1024).toFixed(1);
         console.log(
           `[*] Compiled hardened native .node VM (${kb} KB via ${nativeResult.compilerUsed}, ` +
-            `${nativeResult.platform}/${nativeResult.arch}, hardening=${hardeningLevel}${antiDebug ? "+antidebug" : ""})`
+            `${nativeResult.platform}/${nativeResult.arch}, hardening=${hardeningLevel}${resolvedAntiDebugPolicy !== "off" ? "+antidebug-" + resolvedAntiDebugPolicy : ""})`
         );
       }
     } catch (err) {
       if (err instanceof ToolchainUnavailableError) {
-        if (nativeOnly || compiler !== null) throw err;
+        if (nativeOnly || compiler !== null || resolvedAntiDebugPolicy === "observe") throw err;
         if (!quiet) {
           console.error(
             `[!] Warning: Native .node compilation unavailable (${err.message}). ` +
@@ -247,7 +279,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     }
   }
 
-  // Pass 5: Compile portable .wasm VM middle tier (unless --native-only or --no-wasm)
+  // Pass 5: Compile the portable .wasm VM middle tier when the selected profile includes it.
   let wasmResult = null;
   if (!nativeOnly && compileWasm && vmResult.numFunctions > 0) {
     try {
@@ -284,7 +316,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     wasmResult,
     rng,
     factory,
-    nativeOnly,
+    profile: effectiveProfile,
     bundleMeta,
     proofBundle,
     precheckLowered,
@@ -293,6 +325,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     enableConstEnc,
     enableFlatten,
     debugTelemetry,
+    antiDebugPolicy: resolvedAntiDebugPolicy,
   });
 
   const outPath = path.resolve(outputFile);
@@ -307,7 +340,7 @@ function protectProject(entryFile, outputFile, options = {}) {
 }
 
 function printHelp() {
-  console.log(`JSCloak v${VERSION} — Hybrid AST + Custom Bytecode VM (.node + .wasm) JS/TS Obfuscator
+  console.log(`JSCloak v${VERSION} — Native-first AST + Custom Bytecode VM (Node-API), with an explicit portable profile
 
 Usage:
   node jscloak.js <entry.js|entry.ts> [options]
@@ -318,13 +351,14 @@ Options:
   -p, --preserve <names>      Comma-separated symbol names to keep unrenamed
   --compiler <cc>             C compiler to use (gcc, clang, cc)
   --vm-hardening <lvl>        C/WASM VM dispatcher hardening: off, standard (default), intense
-  --anti-debug                Fold OS debugger/LD_PRELOAD probe into native key derivation
-  --key <secret>              Bind VM decryption to runtime env key (never stored in bundle)
+  --profile <name>            Build profile: native (default) or portable
+  --anti-debug                Compatibility alias for --anti-debug-policy enforce (native profile only)
+  --anti-debug-policy <mode>  Anti-debug policy: off (default), observe, or enforce
+  --key <secret>              Require a runtime env value for local VM initialization (raw value not bundled)
   --key-env <var>             Env var name for --key at runtime (default: JSCLOAK_KEY)
-  --precheck <file.js>        Pre-init JS check script whose return value derives VM key
+  --precheck <file.js>        Pre-init JS check whose result is checked during local VM initialization
   --precheck-expected <val>   Expected return value for --precheck / @cloak-precheck
-  --native-only               Omit .wasm and JS fallback (embed native .node VM only)
-  --no-compile                Skip native .node compilation
+  --no-compile                Skip native .node compilation (portable profile only)
   --no-wasm                   Skip WebAssembly (.wasm) middle-tier compilation
   --no-vm                     Disable custom bytecode VM (AST obfuscation only)
   --selective                 Only virtualize functions marked @cloak-vm / --vm-only
@@ -341,9 +375,10 @@ Options:
   -v, --version               Print version and exit
   -h, --help                  Show this help and exit
 
-Runtime Environment Toggles (Hybrid mode):
+Runtime Environment Toggles (Portable profile only):
   JSCLOAK_FORCE_WASM=1        Skip .node and run via .wasm middle tier
   JSCLOAK_FALLBACK=1          Skip .node & .wasm and run pure-JS fallback
+  JSCLOAK_SUPPRESS_FALLBACK_WARNING=1  Suppress the runtime fallback notice
 `);
 }
 
@@ -356,7 +391,7 @@ function parseArgs(argv) {
     compiler: null,
     compileNative: true,
     compileWasm: true,
-    nativeOnly: false,
+    profile: "native",
     useVm: true,
     selective: false,
     vmOnly: [],
@@ -364,6 +399,8 @@ function parseArgs(argv) {
     targetContext: "cjs",
     vmHardening: "standard",
     antiDebug: false,
+    antiDebugPolicy: null,
+    antiDebugPolicySpecified: false,
     keySecret: null,
     keyEnv: "JSCLOAK_KEY",
     precheckFile: null,
@@ -393,12 +430,17 @@ function parseArgs(argv) {
       opts.preserve = new Set(nextVal().split(",").map((s) => s.trim()).filter(Boolean));
     } else if (a === "--compiler") opts.compiler = nextVal();
     else if (a === "--vm-hardening") opts.vmHardening = normalizeHardeningLevel(nextVal());
+    else if (a === "--profile") opts.profile = nextVal();
     else if (a === "--anti-debug") opts.antiDebug = true;
+    else if (a === "--anti-debug-policy") {
+      opts.antiDebugPolicy = nextVal();
+      opts.antiDebugPolicySpecified = true;
+    }
     else if (a === "--key") opts.keySecret = nextVal();
     else if (a === "--key-env") opts.keyEnv = nextVal();
     else if (a === "--precheck") opts.precheckFile = nextVal();
     else if (a === "--precheck-expected") opts.precheckExpected = nextVal();
-    else if (a === "--native-only") opts.nativeOnly = true;
+    else if (a === "--native-only") throw new Error("--native-only has been removed because native is now the default; use --profile portable to include fallback tiers");
     else if (a === "--no-compile") opts.compileNative = false;
     else if (a === "--no-wasm") opts.compileWasm = false;
     else if (a === "--no-vm") opts.useVm = false;
@@ -419,6 +461,12 @@ function parseArgs(argv) {
     else if (a.startsWith("-")) throw new Error(`Unknown option: ${a}`);
     else if (!opts.entry) opts.entry = a;
     else throw new Error(`Unexpected positional argument: ${a}`);
+  }
+  if (opts.antiDebug && opts.antiDebugPolicySpecified) {
+    throw new Error("Use either --anti-debug or --anti-debug-policy, not both.");
+  }
+  if (opts.antiDebugPolicySpecified) {
+    opts.antiDebugPolicy = normalizeAntiDebugPolicy(opts.antiDebugPolicy);
   }
   return opts;
 }
@@ -468,22 +516,23 @@ async function interactivePrompt() {
     const output = (await ask(`Output file [${defOut}]: `)).trim() || defOut;
     const rootRaw = (await ask("Project root folder [auto]: ")).trim();
     const presRaw = (await ask("Extra names to preserve, comma-separated [none]: ")).trim();
-    const natAns = (await ask("Compile native .node VM core? [Y/n]: ")).trim().toLowerCase();
-    const compileNative = natAns !== "n" && natAns !== "no";
-    let nativeOnly = false;
-    let compileWasm = true;
-    if (compileNative) {
-      const noFbAns = (
-        await ask("Omit .wasm and JS fallback (native .node only)? [y/N]: ")
-      )
-        .trim()
-        .toLowerCase();
-      nativeOnly = noFbAns === "y" || noFbAns === "yes";
+    const profileRaw = (await ask("Build profile [native/portable] [native]: ")).trim().toLowerCase();
+    const profile = profileRaw || "native";
+    if (profile !== "native" && profile !== "portable") {
+      throw new Error("Build profile must be 'native' or 'portable'");
     }
-    if (!nativeOnly) {
-      const wasmAns = (await ask("Include portable .wasm middle tier? [Y/n]: "))
-        .trim()
-        .toLowerCase();
+    const antiDebugPolicy = normalizeAntiDebugPolicy(
+      (await ask("Anti-debug policy [off/observe/enforce] [off]: ")).trim().toLowerCase() || "off"
+    );
+    if (antiDebugPolicy === "enforce" && profile !== "native") {
+      throw new Error("Anti-debug policy 'enforce' requires the native profile");
+    }
+    let compileNative = true;
+    let compileWasm = true;
+    if (profile === "portable") {
+      const natAns = (await ask("Compile native .node VM tier? [Y/n]: ")).trim().toLowerCase();
+      compileNative = natAns !== "n" && natAns !== "no";
+      const wasmAns = (await ask("Include portable .wasm middle tier? [Y/n]: ")).trim().toLowerCase();
       compileWasm = wasmAns !== "n" && wasmAns !== "no";
     }
 
@@ -494,7 +543,8 @@ async function interactivePrompt() {
       preserve: presRaw ? new Set(presRaw.split(",").map((s) => s.trim()).filter(Boolean)) : null,
       compileNative,
       compileWasm,
-      nativeOnly,
+      profile,
+      antiDebugPolicy,
     };
   } finally {
     rl.close();

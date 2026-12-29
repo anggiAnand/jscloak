@@ -1,6 +1,7 @@
 "use strict";
 
 const { OPCODE_NAMES } = require("../vm_compiler");
+const { buildCImageValidator } = require("../vm_image");
 const {
   normalizeHardeningLevel,
   crc32Buf,
@@ -677,7 +678,7 @@ function buildWasmCSource(vmImageBuf, opcodes, rng, options = {}) {
   for (let i = 0; i < 256; i++) invMain[sboxMain[i]] = i;
 
   const tblDigest = computeTableDigest(invMain, null);
-  const km = buildMasterKeyMaterial(rng, externalProof, tblDigest, 0);
+  const km = buildMasterKeyMaterial(rng, externalProof, tblDigest);
 
   const mainMagic = (rng.nextU32() | 0x01010101) >>> 0;
   const mainCrc = crc32Buf(vmImageBuf);
@@ -859,6 +860,8 @@ static void put_u32_le(uint8_t *dst, uint32_t v) {
   dst[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
+${buildCImageValidator({ wasm: true })}
+
 __attribute__((export_name("jsc_init")))
 int32_t jsc_init(uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5, uint32_t p6, uint32_t p7) {
   if (w_initialized) return 1;
@@ -920,12 +923,19 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
     return 0;
   }
 
+  uint32_t validated_nc = 0u, validated_nf = 0u;
+  uint32_t validated_functions_off = 0u;
+  if (!jsc_validate_vm_image(plain + 16u + 256u, exp_ml, &validated_nc, &validated_nf, &validated_functions_off)) {
+    w_memset(plain, 0u, len);
+    return 0;
+  }
+
   w_memcpy(w_disp_map, plain + 16u, 256u);
   w_disp_xor = ${mbaConst32Expr(dispXor, "_kva", "_kvb", rng, intense)} & 0xffu;
   w_run_salt = ${mbaConst32Expr(plan.runSalt, "_kva", "_kvb", rng, intense)};
 
   uint32_t off = 16u + 256u;
-  uint32_t nc = ru32(plain + off); off += 4;
+  uint32_t nc = validated_nc; off += 4u;
   for (uint32_t i = 0; i < nc; i++) {
     uint8_t tag = plain[off++];
     if (tag <= 3) {
@@ -944,14 +954,23 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
     }
   }
 
-  num_funcs = ru32(plain + off); off += 4;
+  num_funcs = validated_nf;
+  off = 16u + 256u + validated_functions_off;
   funcs = (WFunc *)w_alloc(num_funcs * sizeof(WFunc));
+  if (num_funcs > 0u && !funcs) {
+    w_memset(plain, 0u, len);
+    return 0;
+  }
   for (uint32_t i = 0; i < num_funcs; i++) {
-    funcs[i].num_params = ru16(plain + off); off += 2;
-    funcs[i].num_locals = ru16(plain + off); off += 2;
-    uint32_t clen = ru32(plain + off); off += 4;
+    funcs[i].num_params = ru16(plain + off); off += 2u;
+    funcs[i].num_locals = ru16(plain + off); off += 2u;
+    uint32_t clen = ru32(plain + off); off += 4u;
     funcs[i].code_len = clen;
     funcs[i].code = (uint8_t *)w_alloc(clen ? clen : 1u);
+    if (!funcs[i].code) {
+      w_memset(plain, 0u, len);
+      return 0;
+    }
     if (clen) w_memcpy(funcs[i].code, plain + off, clen);
     off += clen;
   }
@@ -1247,10 +1266,13 @@ function ${fnName}(_wasmBytes, _hostGlobals, _proofBytes) {
     }
   }
   if (!_inst.exports.jsc_init(_pw[0], _pw[1], _pw[2], _pw[3], _pw[4], _pw[5], _pw[6], _pw[7])) {
-    throw new Error("W0");
+    throw new Error("E0");
   }
 
+  var _runDepth = 0;
   function _runW(fnIdx, thisVal, argsArr, parentEnvH, selfFn, ctxObj) {
+    if (_runDepth >= 256) throw new RangeError("Maximum call stack size exceeded");
+    _runDepth++;
     var tempBase = _tempLog.length;
     _activeEnvStack.push(null);
     try {
@@ -1266,6 +1288,7 @@ function ${fnName}(_wasmBytes, _hostGlobals, _proofBytes) {
       }
       return _vals[rh];
     } finally {
+      _runDepth--;
       var ownedEnv = _activeEnvStack.pop();
       while (_tempLog.length > tempBase) {
         var _ts = _tempLog.pop();

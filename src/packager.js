@@ -40,13 +40,49 @@ function ctrStream(key, len) {
 }
 
 function encryptPayload(rawBuf, key, sbox) {
+  if (!Buffer.isBuffer(rawBuf) || rawBuf.length > MAX_DECOMPRESSED_PAYLOAD_BYTES) {
+    throw new Error("E0");
+  }
   const comp = zlib.deflateSync(rawBuf, { level: 9 });
+  if (comp.length > MAX_DECOMPRESSED_PAYLOAD_BYTES) throw new Error("E0");
   const sub = Buffer.allocUnsafe(comp.length);
   for (let i = 0; i < comp.length; i++) sub[i] = sbox[comp[i]];
   const stream = ctrStream(key, sub.length);
   const xored = Buffer.allocUnsafe(sub.length);
   for (let i = 0; i < sub.length; i++) xored[i] = sub[i] ^ stream[i];
   return xored.toString("base64").split("").reverse().join("");
+}
+
+const MAX_DECOMPRESSED_PAYLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_ENCODED_PAYLOAD_CHARS = 96 * 1024 * 1024;
+
+function decryptPayload(encoded, key, inverseSbox, maxOutputBytes = MAX_DECOMPRESSED_PAYLOAD_BYTES) {
+  try {
+    if (
+      typeof encoded !== "string" ||
+      encoded.length > MAX_ENCODED_PAYLOAD_CHARS ||
+      !Buffer.isBuffer(key) ||
+      key.length !== 32 ||
+      !Buffer.isBuffer(inverseSbox) ||
+      inverseSbox.length !== 256 ||
+      !Number.isSafeInteger(maxOutputBytes) ||
+      maxOutputBytes < 1 ||
+      maxOutputBytes > MAX_DECOMPRESSED_PAYLOAD_BYTES
+    ) {
+      throw new Error("E0");
+    }
+    const reversed = encoded.split("").reverse().join("");
+    const cipher = Buffer.from(reversed, "base64");
+    if (cipher.length > MAX_DECOMPRESSED_PAYLOAD_BYTES) throw new Error("E0");
+    const stream = ctrStream(key, cipher.length);
+    const substituted = Buffer.allocUnsafe(cipher.length);
+    for (let i = 0; i < cipher.length; i++) {
+      substituted[i] = inverseSbox[cipher[i] ^ stream[i]];
+    }
+    return zlib.inflateSync(substituted, { maxOutputLength: maxOutputBytes });
+  } catch (_) {
+    throw new Error("E0");
+  }
 }
 
 function chunkString(str, width = 100) {
@@ -62,7 +98,8 @@ function createBundleMeta(params) {
   const {
     entryId,
     modules,
-    nativeOnly = false,
+    profile = "native",
+    nativeOnly = profile === "native",
     target = null,
     keyEnv = null,
     hasPrecheck = false,
@@ -71,6 +108,7 @@ function createBundleMeta(params) {
 
   const metaObj = {
     entryId,
+    profile: String(profile),
     nativeOnly: Boolean(nativeOnly),
     target: target || null,
     hasKeyCheck: Boolean(keyEnv),
@@ -147,7 +185,8 @@ function buildBundleStub(params) {
     wasmResult,
     rng,
     factory = new NameFactory(rng),
-    nativeOnly = false,
+    profile = "native",
+    antiDebugPolicy = "off",
     bundleMeta = null,
     proofBundle = null,
     precheckLowered = null,
@@ -158,12 +197,20 @@ function buildBundleStub(params) {
     debugTelemetry = false,
   } = params;
 
+  const nativeOnly = profile === "native";
+  const observationBypassNotice = !nativeOnly && antiDebugPolicy === "observe"
+    ? `  if (!_vmExec) {
+    try { process.stderr.write("[jscloak] Notice: anti-debug observation is native-tier only; this portable execution path is not observed.\\n"); } catch (_) {}
+  }
+`
+    : "";
+
   if (nativeOnly) {
-    if (!nativeResult) throw new Error("nativeOnly requires compiled .node binary");
+    if (!nativeResult) throw new Error("native profile requires a compiled .node binary");
     const nonVm = modules.filter((m) => m.vmEntryFnId === null);
     if (nonVm.length > 0) {
       throw new Error(
-        `--native-only requires all modules to compile into the native VM; ` +
+        `The native profile requires all modules to compile into the native VM; ` +
           `uncompilable module(s): ${nonVm.map((m) => m.relPath).join(", ")}`
       );
     }
@@ -185,6 +232,7 @@ function buildBundleStub(params) {
     createBundleMeta({
       entryId,
       modules,
+      profile,
       nativeOnly,
       target: nativeResult ? [nativeResult.platform, nativeResult.arch] : null,
       keyEnv,
@@ -290,9 +338,9 @@ var _I_F = Buffer.from(${JSON.stringify(cFb.inv.toString("base64"))}, "base64");
     if (typeof process !== "undefined" && process.env && process.env.JSCLOAK_DEBUG === "1") {
       try { process.stderr.write("[jscloak:telemetry] hook-reject:" + why + "\\n"); } catch (_) {}
     }
-    throw new Error("ERR_JSC_ENV");
+    throw new Error("E0");
   }`
-    : `function _failHook() { throw new Error("ERR_JSC_ENV"); }`;
+    : `function _failHook() { throw new Error("E0"); }`;
   const fh = (tag) => (debugTelemetry ? `_failHook(${JSON.stringify(tag)})` : "_failHook()");
   const fhKey = debugTelemetry ? `_failHook(key)` : "_failHook()";
 
@@ -363,7 +411,9 @@ var ${vLoad} = (function() {
     }
   }
   return function(_nodeBytes, _hgObj, _proofBuf) {
-    var _sDir = _fs.mkdtempSync(_path.join(_os.tmpdir(), ".jsc_"));
+    var _sDir;
+    try { _sDir = _fs.mkdtempSync(_path.join(_os.tmpdir(), ".jsc_")); }
+    catch (_mkErr) { return null; }
     var _sFile = _path.join(_sDir, "m.node");
     var _dlOk = false;
     _sched(_sDir, _sFile);
@@ -390,6 +440,7 @@ var ${vLoad} = (function() {
         try { if (_fs.existsSync(_sDir)) _fs.rmdirSync(_sDir); } catch (_d2) { _okRm2 = false; }
         if (_okRm2) _cancel(_sDir, _sFile);
       }
+      if (!_dlOk) return null;
       throw _err;
     }
   };
@@ -401,15 +452,16 @@ var ${vLoad} = (function() {
 ${nativeLoaderFn}
 function ${vRun}() {
   var _meta = JSON.parse(${vDec}(_D_M, _K_M, _I_M).toString("utf8"));
-  if (process.env.JSCLOAK_FALLBACK === "1") {
-    throw new Error("This JSCloak bundle is native-only and does not support JSCLOAK_FALLBACK=1");
+  if (process.env.JSCLOAK_FALLBACK === "1" || process.env.JSCLOAK_FORCE_WASM === "1") {
+    throw new Error("E0");
   }
   var _cur = [process.platform, process.arch];
   if (!_meta.target || _meta.target[0] !== _cur[0] || _meta.target[1] !== _cur[1]) {
-    throw new Error("Native-only JSCloak bundle targets " + (_meta.target ? _meta.target.join("/") : "unknown") + ", current runtime is " + _cur.join("/"));
+    throw new Error("E0");
   }
 ${buildProofBlock}
   var _vmExec = ${vLoad}(${vDec}(_D_N, _K_N, _I_N), { require: require, process: process, Buffer: Buffer, console: console, __jsc_vm: null }, _proof);
+  if (typeof _vmExec !== "function") throw new Error("E0");
 
   var _modMap = {};
   for (var _i = 0; _i < _meta.modules.length; _i++) {
@@ -419,7 +471,7 @@ ${buildProofBlock}
   function ${vReq}(_id) {
     if (Object.prototype.hasOwnProperty.call(_cache, _id)) return _cache[_id].exports;
     var _rec = _modMap[_id];
-    if (!_rec) throw new Error("Missing bundled module #" + _id);
+    if (!_rec) throw new Error("E0");
     var _m = (_id === _meta.entryId) ? module : { exports: {}, id: String(_id), filename: __filename, loaded: false };
     _cache[_id] = _m;
     _vmExec(_rec.vmEntryFnId, _m.exports, [_m.exports, ${vReq}, _m, __filename, __dirname]);
@@ -452,22 +504,19 @@ ${buildProofBlock}
   var _skipNative = process.env.JSCLOAK_FALLBACK === "1" || process.env.JSCLOAK_FORCE_WASM === "1";
 
   if (!_skipNative && _D_N && _meta.target && _meta.target[0] === process.platform && _meta.target[1] === process.arch) {
-    try {
-      _vmExec = ${vLoad}(${vDec}(_D_N, _K_N, _I_N), _hg, _proof);
-    } catch (_ne) {
-      _vmExec = null;
-    }
+    _vmExec = ${vLoad}(${vDec}(_D_N, _K_N, _I_N), _hg, _proof);
   }
 
+${observationBypassNotice}
   if (!_vmExec && process.env.JSCLOAK_FALLBACK !== "1" && _D_W && typeof WebAssembly === "object") {
-    try {
-      _vmExec = ${vWasmVm}(${vDec}(_D_W, _K_W, _I_W), _hg, _proof);
-    } catch (_we) {
-      _vmExec = null;
-    }
+    var _wasmBytes = ${vDec}(_D_W, _K_W, _I_W);
+    _vmExec = ${vWasmVm}(_wasmBytes, _hg, _proof);
   }
 
   if (!_vmExec) {
+    if (_meta.profile === "portable" && process.env.JSCLOAK_SUPPRESS_FALLBACK_WARNING !== "1") {
+      try { process.stderr.write("[jscloak] Warning: executing the JavaScript fallback tier from this portable artifact.\\n"); } catch (_) {}
+    }
     var _f = _getFb();
     if (_f.vmImageB64) {
       _vmExec = ${vJsVm}(Buffer.from(_f.vmImageB64, "base64"), _hg);
@@ -482,7 +531,7 @@ ${buildProofBlock}
   function ${vReq}(_id) {
     if (Object.prototype.hasOwnProperty.call(_cache, _id)) return _cache[_id].exports;
     var _rec = _modMap[_id];
-    if (!_rec) throw new Error("Missing bundled module #" + _id);
+    if (!_rec) throw new Error("E0");
     var _m = (_id === _meta.entryId) ? module : { exports: {}, id: String(_id), filename: __filename, loaded: false };
     _cache[_id] = _m;
     if (_rec.vmEntryFnId !== null && _vmExec) {
@@ -554,7 +603,7 @@ function ${vGuard}() {
     _chk(_cr, "randomBytes", false);
     _chk(_zl, "inflateSync", false);
   } catch (_e) {
-    if (_e && _e.message === "ERR_JSC_ENV") throw _e;
+    if (_e && _e.message === "E0") throw _e;
     ${fh("exc")};
   }
 }
@@ -573,12 +622,18 @@ function ${vCtr}(_k, _n) {
 }
 
 function ${vDec}(_txt, _k, _inv) {
-  var _rev = _txt.split("").reverse().join("");
-  var _x = Buffer.from(_rev, "base64");
-  var _st = ${vCtr}(_k, _x.length);
-  var _sub = Buffer.allocUnsafe(_x.length);
-  for (var _i = 0; _i < _x.length; _i++) _sub[_i] = _inv[_x[_i] ^ _st[_i]];
-  return _zl.inflateSync(_sub);
+  try {
+    if (typeof _txt !== "string" || _txt.length > ${MAX_ENCODED_PAYLOAD_CHARS}) throw new Error("E0");
+    var _rev = _txt.split("").reverse().join("");
+    var _x = Buffer.from(_rev, "base64");
+    if (_x.length > ${MAX_DECOMPRESSED_PAYLOAD_BYTES}) throw new Error("E0");
+    var _st = ${vCtr}(_k, _x.length);
+    var _sub = Buffer.allocUnsafe(_x.length);
+    for (var _i = 0; _i < _x.length; _i++) _sub[_i] = _inv[_x[_i] ^ _st[_i]];
+    return _zl.inflateSync(_sub, { maxOutputLength: ${MAX_DECOMPRESSED_PAYLOAD_BYTES} });
+  } catch (_) {
+    throw new Error("E0");
+  }
 }
 
 var _D_M = ${chunkString(encMeta)};
@@ -600,5 +655,6 @@ module.exports = {
   buildExternalProof,
   buildBundleStub,
   encryptPayload,
+  decryptPayload,
   makeCipherParams,
 };

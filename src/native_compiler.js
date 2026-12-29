@@ -66,8 +66,11 @@ function pickCompiler(preferred) {
 }
 
 function findNodeIncludeDir() {
-  const execPrefix = path.resolve(path.dirname(process.execPath), "..");
+  const execDir = path.dirname(process.execPath);
+  const execPrefix = path.resolve(execDir, "..");
   const candidates = [
+    path.join(execDir, "include", "node"),
+    path.join(execDir, "include"),
     path.join(execPrefix, "include", "node"),
     path.join(execPrefix, "include"),
     "/usr/include/node",
@@ -89,6 +92,22 @@ function findNodeIncludeDir() {
   );
 }
 
+function findNodeImportLibrary() {
+  const execDir = path.dirname(process.execPath);
+  const candidates = [
+    process.env.NODE_LIB_FILE,
+    process.env.NODE_LIB_DIR ? path.join(process.env.NODE_LIB_DIR, "node.lib") : null,
+    path.join(execDir, "node.lib"),
+    path.join(path.resolve(execDir, ".."), "node.lib"),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+  }
+  throw new ToolchainUnavailableError(
+    "node.lib not found for Windows native addon linking. Set NODE_LIB_FILE or NODE_LIB_DIR to the Node.js import library."
+  );
+}
+
 function runTool(bin, args) {
   try {
     execFileSync(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -98,14 +117,55 @@ function runTool(bin, args) {
   }
 }
 
+function buildNativeLinkArgs({
+  platform = process.platform,
+  sanitize = false,
+  fallback = false,
+  verFile,
+  oFile,
+  outFile,
+  nodeLibFile,
+} = {}) {
+  if (platform === "darwin") {
+    const args = ["-bundle", "-undefined", "dynamic_lookup"];
+    if (sanitize) args.push("-fsanitize=address,undefined");
+    else if (!fallback) args.push("-Wl,-dead_strip");
+    args.push(oFile, "-o", outFile, "-lm");
+    return args;
+  }
+
+  if (platform === "win32") {
+    const args = ["-shared"];
+    if (sanitize) args.push("-fsanitize=address,undefined");
+    else if (!fallback) args.push("-Wl,--gc-sections", "-Wl,--exclude-all-symbols");
+    args.push(oFile);
+    if (nodeLibFile) args.push(nodeLibFile);
+    args.push("-o", outFile, "-lm");
+    return args;
+  }
+
+  if (fallback) {
+    const args = ["-shared"];
+    if (sanitize) args.push("-fsanitize=address,undefined");
+    args.push(oFile, "-o", outFile, "-lm");
+    return args;
+  }
+
+  return sanitize
+    ? ["-shared", "-fsanitize=address,undefined", `-Wl,--version-script=${verFile}`, oFile, "-o", outFile, "-lm"]
+    : ["-shared", "-Wl,--gc-sections", "-Wl,-s", `-Wl,--version-script=${verFile}`, oFile, "-o", outFile, "-lm"];
+}
+
 function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
   const cc = pickCompiler(options.compiler);
   const incDir = findNodeIncludeDir();
+  const nodeLibFile = process.platform === "win32" ? findNodeImportLibrary() : null;
   const sanitize =
     options.sanitize !== undefined ? Boolean(options.sanitize) : process.env.JSCLOAK_ASAN === "1";
   const cSource = buildNativeCSource(vmImageBuf, opcodes, rng, {
     vmHardening: options.vmHardening,
     antiDebug: options.antiDebug,
+    antiDebugPolicy: options.antiDebugPolicy,
     externalProof: options.externalProof,
   });
 
@@ -158,13 +218,33 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
     runTool(cc, compileFlags);
 
     try {
-      const linkFlags = sanitize
-        ? ["-shared", "-fsanitize=address,undefined", `-Wl,--version-script=${verFile}`, oFile, "-o", outFile, "-lm"]
-        : ["-shared", "-Wl,--gc-sections", "-Wl,-s", `-Wl,--version-script=${verFile}`, oFile, "-o", outFile, "-lm"];
-      runTool(cc, linkFlags);
+      runTool(
+        cc,
+        buildNativeLinkArgs({
+          platform: process.platform,
+          sanitize,
+          verFile,
+          oFile,
+          outFile,
+          nodeLibFile,
+        })
+      );
     } catch {
-      // Fallback if linker lacks GNU --version-script (e.g. macOS ld)
-      runTool(cc, ["-shared", oFile, "-o", outFile, "-lm"]);
+      // Keep a portable fallback for linkers without the platform's preferred
+      // section/export controls. macOS still requires a Node-style bundle and
+      // dynamic symbol lookup; -shared is not a valid substitute there.
+      runTool(
+        cc,
+        buildNativeLinkArgs({
+          platform: process.platform,
+          sanitize,
+          fallback: true,
+          verFile,
+          oFile,
+          outFile,
+          nodeLibFile,
+        })
+      );
     }
 
     const stripBin = sanitize ? null : whichSync("strip");
@@ -241,4 +321,6 @@ module.exports = {
   compileWasmModule,
   whichSync,
   findNodeIncludeDir,
+  findNodeImportLibrary,
+  buildNativeLinkArgs,
 };
