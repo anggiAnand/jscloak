@@ -1,0 +1,516 @@
+"use strict";
+
+const { getTypeScript } = require("./ts_loader");
+
+function detectAsyncGenerators(source, filePath) {
+  const ts = getTypeScript();
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+  const found = [];
+
+  function hasModifier(node, kind) {
+    return Boolean(node.modifiers && node.modifiers.some((m) => m.kind === kind));
+  }
+
+  function visit(node) {
+    if (
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isMethodDeclaration(node)) &&
+      node.asteriskToken &&
+      hasModifier(node, ts.SyntaxKind.AsyncKeyword)
+    ) {
+      const name = node.name && ts.isIdentifier(node.name) ? node.name.text : "<anonymous>";
+      found.push(name);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return found;
+}
+
+function rewriteImportMetaAndLocalRequires(source, filePath, resolvedDeps, captureArrowArgs = false) {
+  const ts = getTypeScript();
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+  let argCapSeq = 0;
+
+  function isNonArrowFunctionLike(n) {
+    return (
+      ts.isFunctionDeclaration(n) ||
+      ts.isFunctionExpression(n) ||
+      ts.isMethodDeclaration(n) ||
+      ts.isConstructorDeclaration(n) ||
+      ts.isGetAccessorDeclaration(n) ||
+      ts.isSetAccessorDeclaration(n)
+    );
+  }
+
+  function arrowUsesEnclosingArgs(fnBody) {
+    let uses = false;
+    function scanArrow(n) {
+      if (uses || isNonArrowFunctionLike(n)) return;
+      if (ts.isPropertyAccessExpression(n)) {
+        scanArrow(n.expression);
+        return;
+      }
+      if (ts.isPropertyAssignment(n)) {
+        if (ts.isComputedPropertyName(n.name)) scanArrow(n.name);
+        scanArrow(n.initializer);
+        return;
+      }
+      if (ts.isIdentifier(n) && n.text === "arguments") {
+        uses = true;
+        return;
+      }
+      ts.forEachChild(n, scanArrow);
+    }
+    function scanOuter(n) {
+      if (uses) return;
+      if (n !== fnBody && isNonArrowFunctionLike(n)) return;
+      if (ts.isArrowFunction(n)) {
+        scanArrow(n.body);
+        for (const p of n.parameters) {
+          if (p.initializer) scanArrow(p.initializer);
+        }
+        return;
+      }
+      ts.forEachChild(n, scanOuter);
+    }
+    scanOuter(fnBody);
+    return uses;
+  }
+
+  const transformer = (context) => {
+    const { factory } = context;
+    const arrowArgStack = [];
+
+    function visit(node) {
+      if (captureArrowArgs && isNonArrowFunctionLike(node) && node.body && ts.isBlock(node.body)) {
+        const hasArgsParam = node.parameters.some(
+          (p) => ts.isIdentifier(p.name) && p.name.text === "arguments"
+        );
+        if (!hasArgsParam && arrowUsesEnclosingArgs(node.body)) {
+          const capName = `__jsc_args_${argCapSeq++}`;
+          arrowArgStack.push({ activeInArrow: false, capName });
+          const transformed = ts.visitEachChild(node, visit, context);
+          arrowArgStack.pop();
+          const decl = factory.createVariableStatement(
+            undefined,
+            factory.createVariableDeclarationList(
+              [
+                factory.createVariableDeclaration(
+                  factory.createIdentifier(capName),
+                  undefined,
+                  undefined,
+                  factory.createIdentifier("arguments")
+                ),
+              ],
+              ts.NodeFlags.None
+            )
+          );
+          const newBody = factory.updateBlock(transformed.body, [
+            decl,
+            ...transformed.body.statements,
+          ]);
+          if (ts.isFunctionDeclaration(transformed)) {
+            return factory.updateFunctionDeclaration(
+              transformed, transformed.modifiers, transformed.asteriskToken, transformed.name,
+              transformed.typeParameters, transformed.parameters, transformed.type, newBody
+            );
+          }
+          if (ts.isFunctionExpression(transformed)) {
+            return factory.updateFunctionExpression(
+              transformed, transformed.modifiers, transformed.asteriskToken, transformed.name,
+              transformed.typeParameters, transformed.parameters, transformed.type, newBody
+            );
+          }
+          if (ts.isMethodDeclaration(transformed)) {
+            return factory.updateMethodDeclaration(
+              transformed, transformed.modifiers, transformed.asteriskToken, transformed.name,
+              transformed.questionToken, transformed.typeParameters, transformed.parameters, transformed.type, newBody
+            );
+          }
+          if (ts.isConstructorDeclaration(transformed)) {
+            return factory.updateConstructorDeclaration(
+              transformed, transformed.modifiers, transformed.parameters, newBody
+            );
+          }
+          if (ts.isGetAccessorDeclaration(transformed)) {
+            return factory.updateGetAccessorDeclaration(
+              transformed, transformed.modifiers, transformed.name, transformed.parameters, transformed.type, newBody
+            );
+          }
+          if (ts.isSetAccessorDeclaration(transformed)) {
+            return factory.updateSetAccessorDeclaration(
+              transformed, transformed.modifiers, transformed.name, transformed.parameters, newBody
+            );
+          }
+          return transformed;
+        }
+        arrowArgStack.push({ activeInArrow: false, capName: null });
+        const res = ts.visitEachChild(node, visit, context);
+        arrowArgStack.pop();
+        return res;
+      }
+
+      if (captureArrowArgs && ts.isArrowFunction(node)) {
+        const top = arrowArgStack.length > 0 ? arrowArgStack[arrowArgStack.length - 1] : null;
+        if (top && top.capName) {
+          const prev = top.activeInArrow;
+          top.activeInArrow = true;
+          const res = ts.visitEachChild(node, visit, context);
+          top.activeInArrow = prev;
+          return res;
+        }
+      }
+
+      if (
+        captureArrowArgs &&
+        ts.isIdentifier(node) &&
+        node.text === "arguments" &&
+        arrowArgStack.length > 0 &&
+        arrowArgStack[arrowArgStack.length - 1].activeInArrow &&
+        arrowArgStack[arrowArgStack.length - 1].capName
+      ) {
+        return factory.createIdentifier(arrowArgStack[arrowArgStack.length - 1].capName);
+      }
+
+      // Rewrite import.meta.url / import.meta.dirname cleanly before CommonJS lowering
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        ts.isMetaProperty(node.expression) &&
+        node.expression.keywordToken === ts.SyntaxKind.ImportKeyword
+      ) {
+        if (node.name.text === "dirname") {
+          return factory.createIdentifier("__dirname");
+        }
+        if (node.name.text === "filename") {
+          return factory.createIdentifier("__filename");
+        }
+        if (node.name.text === "url") {
+          return factory.createPropertyAccessExpression(
+            factory.createCallExpression(
+              factory.createPropertyAccessExpression(
+                factory.createCallExpression(
+                  factory.createIdentifier("require"),
+                  undefined,
+                  [factory.createStringLiteral("node:url")]
+                ),
+                factory.createIdentifier("pathToFileURL")
+              ),
+              undefined,
+              [factory.createIdentifier("__filename")]
+            ),
+            factory.createIdentifier("href")
+          );
+        }
+      }
+
+      if (ts.isPropertyAccessExpression(node)) {
+        return factory.updatePropertyAccessExpression(
+          node,
+          ts.visitNode(node.expression, visit),
+          node.name
+        );
+      }
+
+      if (ts.isPropertyAssignment(node)) {
+        const nameNode = ts.isComputedPropertyName(node.name)
+          ? ts.visitNode(node.name, visit)
+          : node.name;
+        return factory.updatePropertyAssignment(
+          node,
+          nameNode,
+          ts.visitNode(node.initializer, visit)
+        );
+      }
+
+      if (
+        captureArrowArgs &&
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskToken
+      ) {
+        return factory.createCallExpression(factory.createIdentifier("__jsc_pow"), undefined, [
+          ts.visitNode(node.left, visit),
+          ts.visitNode(node.right, visit),
+        ]);
+      }
+
+      if (
+        captureArrowArgs &&
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskEqualsToken &&
+        ts.isIdentifier(node.left)
+      ) {
+        return factory.createBinaryExpression(
+          node.left,
+          ts.SyntaxKind.EqualsToken,
+          factory.createCallExpression(factory.createIdentifier("__jsc_pow"), undefined, [
+            factory.createIdentifier(node.left.text),
+            ts.visitNode(node.right, visit),
+          ])
+        );
+      }
+
+      if (
+        !captureArrowArgs &&
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "__jsc_pow" &&
+        node.arguments.length === 2
+      ) {
+        return factory.createParenthesizedExpression(
+          factory.createBinaryExpression(
+            ts.visitNode(node.arguments[0], visit),
+            ts.SyntaxKind.AsteriskAsteriskToken,
+            ts.visitNode(node.arguments[1], visit)
+          )
+        );
+      }
+
+      // Rewrite local require('./...') -> __jsc_req(modId)
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "require" &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        const spec = node.arguments[0].text;
+        if (Object.prototype.hasOwnProperty.call(resolvedDeps, spec)) {
+          return factory.createCallExpression(
+            factory.createIdentifier("__jsc_req"),
+            undefined,
+            [factory.createNumericLiteral(resolvedDeps[spec])]
+          );
+        }
+      }
+
+      return ts.visitEachChild(node, visit, context);
+    }
+    return (rootNode) => ts.visitNode(rootNode, visit);
+  };
+
+  const result = ts.transform(sf, [transformer]);
+  const printer = ts.createPrinter({ removeComments: false });
+  const text = printer.printFile(result.transformed[0]);
+  result.dispose();
+  return text;
+}
+
+function extractSelectiveTags(source, filePath) {
+  const ts = getTypeScript();
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+  const vmNames = new Set();
+  const astNames = new Set();
+  const precheckNames = new Set();
+
+  function inspectNode(node) {
+    const ranges = ts.getLeadingCommentRanges(source, node.pos) || [];
+    const comments = ranges.map((r) => source.slice(r.pos, r.end)).join("\n");
+    let tag = null;
+    if (comments.includes("@cloak-vm")) tag = "vm";
+    else if (comments.includes("@cloak-ast")) tag = "ast";
+    else if (comments.includes("@cloak-precheck")) tag = "precheck";
+
+    if (!tag && node.body && ts.isBlock(node.body) && node.body.statements.length > 0) {
+      const first = node.body.statements[0];
+      if (ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression)) {
+        if (first.expression.text === "use vm") tag = "vm";
+        else if (first.expression.text === "use ast") tag = "ast";
+        else if (first.expression.text === "use precheck") tag = "precheck";
+      }
+    }
+
+    if (tag) {
+      let fnName = null;
+      if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
+        fnName = node.name.text;
+      } else if (
+        ts.isVariableStatement(node) &&
+        node.declarationList.declarations.length === 1 &&
+        ts.isIdentifier(node.declarationList.declarations[0].name)
+      ) {
+        fnName = node.declarationList.declarations[0].name.text;
+      }
+      if (fnName) {
+        if (tag === "vm") vmNames.add(fnName);
+        else if (tag === "ast") astNames.add(fnName);
+        else precheckNames.add(fnName);
+      }
+    }
+    ts.forEachChild(node, inspectNode);
+  }
+
+  inspectNode(sf);
+  return { vmNames, astNames, precheckNames };
+}
+
+function lowerStandalonePrecheck(source, filePath) {
+  const ts = getTypeScript();
+  const transpiled = ts.transpileModule(source, {
+    fileName: filePath,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES5,
+      module: ts.ModuleKind.CommonJS,
+      allowJs: true,
+      esModuleInterop: true,
+      removeComments: true,
+      ignoreDeprecations: "6.0",
+    },
+    reportDiagnostics: true,
+  });
+  const errors = (transpiled.diagnostics || []).filter(
+    (d) => d.category === ts.DiagnosticCategory.Error
+  );
+  if (errors.length > 0) {
+    const msg = errors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n");
+    throw new Error(`Precheck compilation error in '${filePath}':\n${msg}`);
+  }
+  return transpiled.outputText;
+}
+
+function extractInlinePrecheckSource(loweredSource, filePath, precheckNames) {
+  if (!precheckNames || precheckNames.size === 0) return null;
+  const ts = getTypeScript();
+  const sf = ts.createSourceFile(filePath, loweredSource, ts.ScriptTarget.Latest, true);
+  const printer = ts.createPrinter({ removeComments: true });
+  for (const st of sf.statements) {
+    if (ts.isFunctionDeclaration(st) && st.name && precheckNames.has(st.name.text)) {
+      const fnExpr = ts.factory.createFunctionExpression(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        st.parameters,
+        undefined,
+        st.body
+      );
+      return `module.exports = ${printer.printNode(ts.EmitHint.Unspecified, fnExpr, sf)};`;
+    }
+    if (
+      ts.isVariableStatement(st) &&
+      st.declarationList.declarations.length === 1 &&
+      ts.isIdentifier(st.declarationList.declarations[0].name) &&
+      precheckNames.has(st.declarationList.declarations[0].name.text) &&
+      st.declarationList.declarations[0].initializer
+    ) {
+      const exprText = printer.printNode(
+        ts.EmitHint.Unspecified,
+        st.declarationList.declarations[0].initializer,
+        sf
+      );
+      return `module.exports = ${exprText};`;
+    }
+  }
+  return null;
+}
+
+function lowerModuleToES5(modRec, options = {}) {
+  if (modRec.isJson) {
+    return {
+      ...modRec,
+      loweredSource: `module.exports = ${modRec.source};`,
+      hasAsyncGenerator: false,
+      vmTagged: new Set(),
+      astTagged: new Set(),
+    };
+  }
+
+  const ts = getTypeScript();
+  const asyncGens = detectAsyncGenerators(modRec.source, modRec.filePath);
+  if (asyncGens.length > 0 && options.nativeOnly) {
+    throw new Error(
+      `Module '${modRec.relPath}' uses async generator(s) (${asyncGens.join(", ")}), ` +
+        "which cannot run in --native-only mode. Remove --native-only to allow AST fallback."
+    );
+  }
+
+  const { vmNames, astNames: astTagged, precheckNames } = extractSelectiveTags(modRec.source, modRec.filePath);
+
+  // Transpile TS/ES2023 -> ES5 + CommonJS first, capturing arrow-function arguments
+  const preRewritten = rewriteImportMetaAndLocalRequires(
+    modRec.source,
+    modRec.filePath,
+    {}, // only import.meta + arrow arguments in pass 1
+    true
+  );
+
+  const origSf = ts.createSourceFile(modRec.filePath, preRewritten, ts.ScriptTarget.Latest, true);
+  let origHasModuleStrict = Boolean(modRec.filePath && modRec.filePath.endsWith(".mjs")) || ts.isExternalModule(origSf);
+  if (!origHasModuleStrict) {
+    for (const st of origSf.statements) {
+      if (!ts.isExpressionStatement(st)) break;
+      const ex = st.expression;
+      if (!ts.isStringLiteral(ex) && !ts.isNoSubstitutionTemplateLiteral(ex)) break;
+      if (ex.text === "use strict") {
+        origHasModuleStrict = true;
+        break;
+      }
+    }
+  }
+
+  const transpiled = ts.transpileModule(preRewritten, {
+    fileName: modRec.filePath,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES5,
+      module: ts.ModuleKind.CommonJS,
+      downlevelIteration: true,
+      allowJs: true,
+      esModuleInterop: true,
+      removeComments: false,
+      ignoreDeprecations: "6.0",
+    },
+    reportDiagnostics: true,
+  });
+
+  const errors = (transpiled.diagnostics || []).filter(
+    (d) => d.category === ts.DiagnosticCategory.Error
+  );
+  if (errors.length > 0) {
+    const msg = errors
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))
+      .join("\n");
+    throw new Error(`Syntax/TypeScript lowering error in '${modRec.relPath}':\n${msg}`);
+  }
+
+  const outputJs = origHasModuleStrict
+    ? transpiled.outputText
+    : transpiled.outputText.replace(/^(["'])use strict\1;\s*\r?\n?/, "");
+
+  // Now rewrite all local require('./...') calls (including those converted from ESM `import`)
+  const finalLowered = rewriteImportMetaAndLocalRequires(
+    outputJs,
+    modRec.filePath.replace(/\.[^.]+$/, ".js"),
+    modRec.resolvedDeps
+  );
+
+  const inlinePrecheckSource = extractInlinePrecheckSource(
+    finalLowered,
+    modRec.filePath.replace(/\.[^.]+$/, ".js"),
+    precheckNames
+  );
+
+  return {
+    ...modRec,
+    loweredSource: finalLowered,
+    hasAsyncGenerator: asyncGens.length > 0,
+    vmTagged: vmNames,
+    astTagged,
+    inlinePrecheckSource,
+  };
+}
+
+function lowerBundle(bundle, options = {}) {
+  return {
+    ...bundle,
+    modules: bundle.modules.map((m) => lowerModuleToES5(m, options)),
+  };
+}
+
+module.exports = {
+  lowerBundle,
+  lowerModuleToES5,
+  detectAsyncGenerators,
+  lowerStandalonePrecheck,
+};
