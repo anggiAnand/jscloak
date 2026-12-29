@@ -48,8 +48,9 @@ jobs:
       - name: Install macOS toolchain
         if: runner.os == 'macOS'
         run: |
-          brew install llvm
+          brew install llvm lld
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
 
       - name: Install Windows MinGW toolchain
         if: runner.os == 'Windows'
@@ -62,6 +63,29 @@ jobs:
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-lld
             mingw-w64-ucrt-x86_64-binutils
+
+      - name: Download matching Node headers and Windows import library
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nodeInfo = node -e 'console.log(JSON.stringify({ version: process.versions.node, headersUrl: process.release.headersUrl, libUrl: process.release.libUrl }))' | ConvertFrom-Json
+          if (!$nodeInfo.headersUrl) { throw "This Node distribution does not publish a headers archive URL" }
+          if (!$nodeInfo.libUrl) { throw "This Windows Node distribution does not publish a matching node.lib URL" }
+          $nodeDevRoot = Join-Path $env:RUNNER_TEMP "node-dev-$($nodeInfo.version)"
+          New-Item -ItemType Directory -Force -Path $nodeDevRoot | Out-Null
+          $headersArchive = Join-Path $nodeDevRoot "node-headers.tar.gz"
+          Invoke-WebRequest -Uri $nodeInfo.headersUrl -OutFile $headersArchive
+          tar -xzf $headersArchive -C $nodeDevRoot
+          $includeDir = Join-Path $nodeDevRoot "node-v$($nodeInfo.version)\include\node"
+          $importLibrary = Join-Path $nodeDevRoot "node.lib"
+          Invoke-WebRequest -Uri $nodeInfo.libUrl -OutFile $importLibrary
+          if (!(Test-Path (Join-Path $includeDir "node_api.h"))) { throw "Matching Node headers did not contain node_api.h" }
+          if (!(Test-Path $importLibrary)) { throw "Matching Node Windows import library was not downloaded" }
+          $env:NODE_INCLUDE_DIR = $includeDir
+          $env:NODE_LIB_FILE = $importLibrary
+          "NODE_INCLUDE_DIR=$includeDir" >> $env:GITHUB_ENV
+          "NODE_LIB_FILE=$importLibrary" >> $env:GITHUB_ENV
+          Write-Output "Prepared Node $($nodeInfo.version) native headers and import library."
 
       - name: Verify native build prerequisites (Linux/macOS)
         if: runner.os != 'Windows'
