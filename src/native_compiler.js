@@ -183,14 +183,20 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
       "utf8"
     );
 
+    const positionIndependentFlags = process.platform === "win32" ? [] : ["-fPIC"];
+    const windowsClangTargetFlags =
+      process.platform === "win32" && /clang(?:\.exe)?$/i.test(path.basename(cc))
+        ? ["--target=x86_64-w64-windows-gnu"]
+        : [];
     const compileFlags = sanitize
       ? [
+          ...windowsClangTargetFlags,
           "-O1",
           "-g",
           "-fno-omit-frame-pointer",
           "-fsanitize=address,undefined",
           "-fno-sanitize-recover=all",
-          "-fPIC",
+          ...positionIndependentFlags,
           "-fvisibility=hidden",
           "-w",
           `-I${incDir}`,
@@ -200,9 +206,10 @@ function compileNativeNodeAddon(vmImageBuf, opcodes, rng, options = {}) {
           oFile,
         ]
       : [
+          ...windowsClangTargetFlags,
           "-O2",
           "-g0",
-          "-fPIC",
+          ...positionIndependentFlags,
           "-fvisibility=hidden",
           "-fno-asynchronous-unwind-tables",
           "-ffunction-sections",
