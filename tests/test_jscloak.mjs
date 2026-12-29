@@ -13,12 +13,14 @@ import "./vm-conformance/phase5.test.cjs";
 import "./vm-conformance/phase6.test.cjs";
 import "./vm-conformance/phase7.test.cjs";
 import "./vm-conformance/phase8.test.cjs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
 const CLI = path.join(ROOT, "jscloak.js");
+const importFile = (modulePath) => import(pathToFileURL(modulePath).href);
+const clangTargetArgs = process.platform === "win32" ? ["--target=x86_64-w64-windows-gnu"] : [];
 
 function runNode(args, opts = {}) {
   const isCliBuild = args[0] === CLI && args.length > 1 && !args.includes("--help") && !args.includes("--version");
@@ -457,9 +459,9 @@ test("missing toolchain warnings, --help without deps, and recursive-cloak guard
 });
 
 test("compiled .node addon exports only Node-API registration/version symbols and hides secrets", async () => {
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { compileNativeNodeAddon } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { compileNativeNodeAddon } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
 
   const dir = makeTempDir();
   try {
@@ -866,9 +868,9 @@ console.log(JSON.stringify(stress(5)));
 });
 
 test("encrypted h_src, stripped diagnostics, and randomized .wasm import names", async () => {
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { compileNativeNodeAddon, compileWasmModule } = await import(
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { compileNativeNodeAddon, compileWasmModule } = await importFile(
     path.join(ROOT, "src", "native_compiler.js")
   );
 
@@ -1033,9 +1035,9 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
 });
 
 test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --selective + --key, deep recursion, and standalone .node init", async () => {
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { compileNativeNodeAddon } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { compileNativeNodeAddon } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
 
   const dir = makeTempDir();
   try {
@@ -1210,9 +1212,9 @@ console.log(plainWrap(9));
 // ---------------------------------------------------------------------------
 
 test("[AUDIT-11] guards re-entrant _addon.exports init, verifies proof on READY, and isolates worker_threads", async () => {
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { compileNativeNodeAddon } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { compileNativeNodeAddon } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
 
   const dir = makeTempDir();
   try {
@@ -1360,19 +1362,28 @@ test("[AUDIT-05] stages .node with 0600 + wx, immediately unlinks on POSIX after
         existsAfterRequire: dlPath ? fs.existsSync(dlPath) : null,
         stageEntriesLeft: fs.readdirSync(stageDir).length,
         ping: res.ping(41),
+        stageDir,
       }));
-      fs.rmSync(stageDir, { recursive: true, force: true });
       `,
     ]);
     assert.equal(spyOut.status, 0, spyOut.stderr);
     const immediateUnlink = process.platform !== "win32";
-    assert.deepEqual(JSON.parse(spyOut.stdout), {
-      capturedWrite: { mode: 0o600, flag: "wx" },
-      unlinkedDuringRequire: immediateUnlink,
-      existsAfterRequire: !immediateUnlink,
-      stageEntriesLeft: immediateUnlink ? 0 : 1,
-      ping: "U5_42",
-    });
+    const spyResult = JSON.parse(spyOut.stdout);
+    const spyStageDir = spyResult.stageDir;
+    delete spyResult.stageDir;
+    try {
+      assert.deepEqual(spyResult, {
+        capturedWrite: { mode: 0o600, flag: "wx" },
+        unlinkedDuringRequire: immediateUnlink,
+        existsAfterRequire: !immediateUnlink,
+        stageEntriesLeft: immediateUnlink ? 0 : 1,
+        ping: "U5_42",
+      });
+    } finally {
+      // On Windows the child cannot remove a loaded DLL; the parent can
+      // reclaim the staging directory after the child process has exited.
+      fs.rmSync(spyStageDir, { recursive: true, force: true });
+    }
 
     // 2. Simulated unlink failure during dlopen finally falls back to exit cleanup without uncaught errors
     const stageFb = fs.mkdtempSync(path.join(os.tmpdir(), "u5_fb_"));
@@ -1400,8 +1411,15 @@ test("[AUDIT-05] stages .node with 0600 + wx, immediately unlinks on POSIX after
       ]);
       assert.equal(fbOut.status, 0, fbOut.stderr);
       assert.ok(fbOut.stdout.includes("PING:U5_10|STILL_THERE:true"), fbOut.stdout);
-      // After child exited, process.once("exit") must have removed both m.node and subdir!
-      assert.equal(fs.readdirSync(stageFb).length, 0);
+      // POSIX exit cleanup must remove the addon staging directory. On Windows,
+      // the loaded DLL may remain locked during the exit hook; the parent can
+      // reclaim that directory once the child process has fully terminated.
+      const remainingEntries = fs.readdirSync(stageFb).length;
+      if (process.platform !== "win32") {
+        assert.equal(remainingEntries, 0);
+      } else {
+        assert.ok(remainingEntries === 0 || remainingEntries === 1, `unexpected Windows exit-cleanup residue: ${remainingEntries}`);
+      }
     } finally {
       fs.rmSync(stageFb, { recursive: true, force: true });
     }
@@ -1411,10 +1429,10 @@ test("[AUDIT-05] stages .node with 0600 + wx, immediately unlinks on POSIX after
 });
 
 test("[AUDIT-03] reclaims .node EnvFrame/ClosureCtx and .wasm _vals slots across GC soak, double-release, and worker.terminate()", async () => {
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { compileWasmModule } = await import(path.join(ROOT, "src", "native_compiler.js"));
-  const { buildWasmBridgeSource } = await import(path.join(ROOT, "src", "runtime", "vm_wasm_tpl.js"));
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { compileWasmModule } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
+  const { buildWasmBridgeSource } = await importFile(path.join(ROOT, "src", "runtime", "vm_wasm_tpl.js"));
 
   const dir = makeTempDir();
   try {
@@ -2107,10 +2125,10 @@ test("[AUDIT-01] rejects direct, cross-realm, and getter-trap hooks on process.d
 });
 
 test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings under GCC & Clang and detects post-init tracer attachment across repeated/worker dispatch", async () => {
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { buildNativeCSource } = await import(path.join(ROOT, "src", "runtime/vm_core_tpl.js"));
-  const { compileNativeNodeAddon, whichSync, findNodeIncludeDir, findNodeImportLibrary, buildNativeLinkArgs } = await import(
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { buildNativeCSource } = await importFile(path.join(ROOT, "src", "runtime/vm_core_tpl.js"));
+  const { compileNativeNodeAddon, whichSync, findNodeIncludeDir, findNodeImportLibrary, buildNativeLinkArgs } = await importFile(
     path.join(ROOT, "src", "native_compiler.js")
   );
   const ccBin = whichSync("gcc") || whichSync("clang") || "cc";
@@ -2223,8 +2241,8 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
         "",
       ].join(String.fromCharCode(10)), "utf8");
       const compileFlags = sanitize
-        ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile]
-        : ["-O2", "-g0", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile];
+        ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile]
+        : ["-O2", "-g0", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile];
       execFileSync(ccBin, compileFlags);
       const linkArgs = (fallback) => buildNativeLinkArgs({
         platform: process.platform, sanitize, fallback,
@@ -2298,11 +2316,11 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
 });
 
 test("[AUDIT-04] uses KnownBits-resistant emitOpaquePred variants and non-elidable platform memory-zeroing across vm_init_call exits", async () => {
-  const { emitOpaquePred } = await import(path.join(ROOT, "src", "runtime/vm_hardening.js"));
-  const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
-  const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
-  const { buildNativeCSource } = await import(path.join(ROOT, "src", "runtime/vm_core_tpl.js"));
-  const { findNodeIncludeDir, findNodeImportLibrary, whichSync, buildNativeLinkArgs } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const { emitOpaquePred } = await importFile(path.join(ROOT, "src", "runtime/vm_hardening.js"));
+  const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
+  const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
+  const { buildNativeCSource } = await importFile(path.join(ROOT, "src", "runtime/vm_core_tpl.js"));
+  const { findNodeIncludeDir, findNodeImportLibrary, whichSync, buildNativeLinkArgs } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
   const ccBin = whichSync("gcc") || whichSync("clang") || "cc";
 
   const dir = makeTempDir();
@@ -2324,7 +2342,7 @@ test("[AUDIT-04] uses KnownBits-resistant emitOpaquePred variants and non-elidab
       ...predsTrue.map((e, i) => `int pt_${i}(volatile uint32_t *va, volatile uint32_t *vb) { return (${e}) ? 1 : 0; }`),
       ...predsFalse.map((e, i) => `int pf_${i}(volatile uint32_t *va, volatile uint32_t *vb) { return (${e}) ? 1 : 0; }`),
     ].join("\n");
-    const llvmIr = execFileSync("clang", ["-O2", "-S", "-emit-llvm", "-xc", "-", "-o", "-"], {
+    const llvmIr = execFileSync("clang", [...clangTargetArgs, "-O2", "-S", "-emit-llvm", "-xc", "-", "-o", "-"], {
       input: irC,
       encoding: "utf8",
     });
@@ -2334,7 +2352,7 @@ test("[AUDIT-04] uses KnownBits-resistant emitOpaquePred variants and non-elidab
     }
 
     // Also compile and execute all predicates over 500 random pairs to verify soundness
-    const testPredBin = path.join(dir, "pred_check");
+    const testPredBin = path.join(dir, process.platform === "win32" ? "pred_check.exe" : "pred_check");
     const evalC = `
 #include <stdio.h>
 #include <stdlib.h>
@@ -2353,7 +2371,7 @@ int main(void) {
   return 0;
 }
 `;
-    execFileSync("clang", ["-O2", "-xc", "-", "-o", testPredBin], { input: evalC });
+    execFileSync("clang", [...clangTargetArgs, "-O2", "-xc", "-", "-o", testPredBin], { input: evalC });
     assert.equal(execFileSync(testPredBin, { encoding: "utf8" }).trim(), "OP_SOUND");
 
     // 2. Verify explicit_bzero is preserved in Clang -O2 assembly and exercise all vm_init_call proof error/retry paths
@@ -2388,7 +2406,7 @@ int main(void) {
 
     const incDir = findNodeIncludeDir();
     const nodeLibFile = process.platform === "win32" ? findNodeImportLibrary() : null;
-    const asmOut = execFileSync("clang", ["-O2", "-S", `-I${incDir}`, "-xc", "-", "-o", "-"], {
+    const asmOut = execFileSync("clang", [...clangTargetArgs, "-O2", "-S", `-I${incDir}`, "-xc", "-", "-o", "-"], {
       input: cSrc,
       encoding: "utf8",
     });
@@ -2415,8 +2433,8 @@ int main(void) {
       "",
     ].join(String.fromCharCode(10)), "utf8");
     const compileFlags = sanitize
-      ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject]
-      : ["-O2", "-g0", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject];
+      ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject]
+      : ["-O2", "-g0", ...(process.platform === "win32" ? [] : ["-fPIC"]), "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject];
     execFileSync(ccBin, compileFlags);
     const addonLinkArgs = (fallback) => buildNativeLinkArgs({
       platform: process.platform, sanitize, fallback,
@@ -2490,7 +2508,7 @@ console.log(label + ":" + obj[123]);
 test("[AUDIT-10] extracts default-export prechecks and rejects unsupported object-literal super under ES5 lowering", async () => {
   const dir = makeTempDir();
   try {
-    const { lowerModuleToES5 } = await import(path.join(ROOT, "src", "lowerer.js"));
+    const { lowerModuleToES5 } = await importFile(path.join(ROOT, "src", "lowerer.js"));
     const named = lowerModuleToES5({
       id: 0,
       filePath: path.join(dir, "named_default.ts"),
@@ -2563,7 +2581,7 @@ console.log(obj.value, obj.method());
 });
 
 test("[AUDIT-11b] builds macOS native addons as bundles with dynamic symbol lookup", async () => {
-  const { buildNativeLinkArgs } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const { buildNativeLinkArgs } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
   const common = {
     platform: "darwin",
     verFile: "/tmp/exports.ver",
