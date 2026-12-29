@@ -2425,10 +2425,25 @@ int main(void) {
 
     const incDir = findNodeIncludeDir();
     const nodeLibFile = process.platform === "win32" ? findNodeImportLibrary() : null;
-    const asmOut = execFileSync("clang", [...clangTargetArgs, "-O2", "-S", `-I${incDir}`, "-xc", "-", "-o", "-"], {
-      input: cSrc,
-      encoding: "utf8",
-    });
+    // Apple Clang/arm64 can inline the static helper; preserve its symbol for the -O2 inspection.
+    const asmOut = execFileSync(
+      "clang",
+      [
+        ...clangTargetArgs,
+        "-O2",
+        ...(process.platform === "darwin" ? ["-fno-inline"] : []),
+        "-S",
+        `-I${incDir}`,
+        "-xc",
+        "-",
+        "-o",
+        "-",
+      ],
+      {
+        input: cSrc,
+        encoding: "utf8",
+      }
+    );
     if (process.platform === "linux") {
       assert.ok(asmOut.includes("explicit_bzero"), "Clang -O2 must not eliminate explicit_bzero");
     } else if (process.platform === "darwin") {
