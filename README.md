@@ -1,240 +1,198 @@
 # JSCloak
 
-[![CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=testing)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml)
+[![CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml)
 
-**JSCloak** is a JavaScript and TypeScript obfuscation tool built around an AST transformation pipeline and a custom bytecode virtual machine. This development branch uses a **native-first** build profile: the native Node-API VM is required by default, while the more inspectable portable runtime is an explicit opt-in.
+**JSCloak** is a JavaScript and TypeScript obfuscation tool combining source transformation with a custom bytecode virtual machine. It is designed to increase the effort required to inspect or modify distributed client-side code.
 
-> **Security boundary:** JSCloak raises the effort required to inspect or modify client-side code. It does not make code or embedded secrets inaccessible to a determined person who controls the machine on which the program runs. Do not put long-lived API credentials, private signing keys, or authoritative authorization decisions in a client bundle.
+> **Security boundary:** Obfuscation does not make client-side code or embedded secrets inaccessible to a person who controls the machine on which it runs. Keep authoritative authorization decisions and long-lived secrets on infrastructure you control.
 
 ## Contents
-- What it does
-- Architecture
-- Requirements and installation
-- Quick start
-- Build profiles
-- CLI reference
-- Anti-debug policy
-- Testing and CI
-- Project layout
-- Security notes
-- Contributing
-- Development branches
-- License
 
-## What it does
+| Section | Description |
+|---|---|
+| [Features](#features) | High-level capabilities |
+| [How it works](#how-it-works) | Build pipeline overview |
+| [Requirements](#requirements) | Runtime and toolchain prerequisites |
+| [Installation](#installation) | Get the project running |
+| [Quick start](#quick-start) | Basic usage |
+| [Build profiles](#build-profiles) | Native and portable output |
+| [CLI reference](#cli-reference) | Common command-line options |
+| [Testing](#testing) | Run tests and CI |
+| [Project layout](#project-layout) | Main source directories |
+| [Security](#security) | Threat model and implementation details |
+| [Contributing](#contributing) | Contribution workflow |
+| [License](#license) | License terms |
 
-JSCloak combines source transformation with a custom bytecode VM:
-- Bundles local modules reachable from an entry file.
-- Lowers supported modern JavaScript and TypeScript syntax before VM compilation.
-- Applies configurable identifier renaming, constant transformations, and control-flow flattening.
-- Compiles eligible functions into a custom bytecode representation with a per-build opcode mapping.
-- Packages the transformed program with the selected runtime tier.
-- Builds a native Node-API addon and, in portable mode, can include WebAssembly and a JavaScript fallback.
+## Features
 
-Selective VM compilation lets a project choose which functions should be virtualized. Functions that depend on unsupported constructs or execution-context bindings may remain outside the VM; the build reports limitations rather than implying that all source code is always virtualized.
+- JavaScript and TypeScript input with local module bundling.
+- AST-based transformations, including identifier renaming, constant transformation, and control-flow flattening.
+- Selective compilation of eligible functions into a custom bytecode VM.
+- Native Node-API execution, with an optional portable profile.
+- Configurable runtime checks and anti-debug policy.
+- Cross-platform build and test automation for supported Node.js environments.
 
-JSCloak is a build-time obfuscation tool. It is not a substitute for server-side authorization, secret management, code signing, or operating-system isolation.
+JSCloak is a build-time tool. It does not replace server-side authorization, secret management, code signing, or operating-system isolation.
 
-## Architecture
+## How it works
 
-1. **Module collection** resolves the local module graph from the entry file.
-2. **Syntax lowering** transforms supported modern language constructs into a runtime-compatible subset.
-3. **AST transformations** apply identifier renaming, constant transformation, and control-flow flattening where enabled.
-4. **VM compilation** constructs the VM image and opcode metadata for eligible functions.
-5. **Native build** compiles the Node-API runtime addon for the selected platform and architecture.
-6. **Portable packaging (optional)** builds the WebAssembly middle tier and includes the JavaScript fallback when the portable profile is selected.
-7. **Runtime checks and dispatch** validate packaged runtime state and initialize the selected execution tier.
+1. **Collect modules** reachable from the selected entry point.
+2. **Lower syntax** into the supported compilation subset.
+3. **Transform the AST** according to the selected options.
+4. **Compile eligible functions** into the custom VM representation.
+5. **Build and package runtime components** for the selected profile.
+6. **Initialize the generated program** with runtime validation and backend selection.
 
-See [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md), [SECURITY.md](SECURITY.md), and [reports/](reports/) for the implementation history and current assessment.
+Not every JavaScript construct is eligible for VM compilation. Selective compilation and compatibility checks determine which functions can be represented by the VM. See [SECURITY.md](SECURITY.md) for backend behaviour and limitations.
 
 ## Requirements
 
 - **Node.js 18 or later.**
-- **A supported native C toolchain** and Node.js headers for the native Node-API addon.
+- **A supported C toolchain** and matching Node.js headers for native builds.
 - **Clang/LLVM and wasm-ld** when building the portable WebAssembly tier.
-- **TypeScript 5 or later** when processing TypeScript source or running TypeScript-dependent integration fixtures. It is an optional peer dependency and is loaded lazily.
+- **TypeScript 5 or later** when processing TypeScript input or running TypeScript-dependent fixtures. TypeScript is an optional peer dependency.
 
-The current CI setup uses MSYS2 UCRT64 MinGW and the Node.js import library on Windows. On macOS and Linux, the workflow installs or resolves the required compiler and inspection tools. The hosted matrix is the authoritative place to confirm platform support: a configured job is not evidence of success until its run result is recorded.
+Toolchain availability varies by platform. Consult the [CI workflow](.github/workflows/ci.yml) and its completed runs for current validation evidence.
 
 ## Installation
 
-Clone the repository and enter the project:
+Clone the repository:
 
-    git clone https://github.com/anggiAnand/jscloak.git
-    cd jscloak
+```sh
+git clone https://github.com/anggiAnand/jscloak.git
+cd jscloak
+```
 
-Install TypeScript for TypeScript input and TypeScript-dependent integration fixtures:
+Install TypeScript if your project uses TypeScript or you want to run the TypeScript integration fixtures:
 
-    npm install --no-save --no-package-lock typescript@5.9.3
+```sh
+npm install --no-save --no-package-lock typescript@5
+```
 
-The CLI can be run directly with Node.js; no global installation is required.
+The CLI can be invoked directly with Node.js; no global installation is required.
 
 ## Quick start
 
-The native profile is the default and requires native compilation to succeed:
+Protect a JavaScript entry point:
 
-    node jscloak.js ./src/index.js --output ./dist/index.protected.js
+```sh
+node jscloak.js ./src/index.js --output ./dist/index.protected.js
+```
 
 For TypeScript input:
 
-    node jscloak.js ./src/index.ts --root ./ --output ./dist/index.protected.js
+```sh
+node jscloak.js ./src/index.ts --root ./ --output ./dist/index.protected.js
+```
 
-Preserve externally visible names:
+Preserve names that must remain stable across an API boundary:
 
-    node jscloak.js ./src/index.js --preserve createClient,PublicError
+```sh
+node jscloak.js ./src/index.js --preserve createClient,PublicError
+```
 
-Start interactive mode:
+Show all available options:
 
-    node jscloak.js
-
-Show the complete CLI help:
-
-    node jscloak.js --help
+```sh
+node jscloak.js --help
+```
 
 ## Build profiles
 
-JSCloak provides two distinct build profiles.
+JSCloak provides two build profiles:
 
-### native — default
+- **native (default):** requires a successful native Node-API build and does not package the portable WebAssembly or JavaScript VM fallback tiers.
+- **portable (explicit opt-in):** allows additional execution tiers for environments where portability is required. The JavaScript fallback is more inspectable and is accompanied by a warning.
 
-The native profile requires the native Node-API VM. A missing compiler, missing Node import library, or failed native build is a build error rather than a reason to silently downgrade to a more inspectable execution tier.
+Choose the profile explicitly when portability is required:
 
-The native profile does not package the portable WebAssembly and JavaScript fallback tiers. This reduces the runtime implementation shipped in the generated artifact, but does not prevent native reverse engineering, memory inspection, or runtime instrumentation.
+```sh
+node jscloak.js ./src/index.js --profile portable --output ./dist/index.portable.js
+```
 
-### portable — explicit opt-in
-
-Choose portable mode when deployment portability is more important than keeping the runtime implementation native-only:
-
-    node jscloak.js ./src/index.js --profile portable --output ./dist/index.portable.js
-
-The portable profile can include the native tier, WebAssembly, and a JavaScript fallback. JSCloak prints a warning because the JavaScript fallback can be extracted and inspected from the generated artifact. The fallback is a compatibility path, not an equivalent security boundary.
-
-Runtime selectors in portable builds:
-- **JSCLOAK_FORCE_WASM=1** skips the native tier and selects WebAssembly when present.
-- **JSCLOAK_FALLBACK=1** skips native and WebAssembly and selects the JavaScript fallback.
-- **JSCLOAK_SUPPRESS_FALLBACK_WARNING=1** suppresses the fallback notice only; it does not change tier selection or security properties.
-
-The former **--native-only** option has been removed: native is now the default profile. Use **--profile portable** to request portable tiers.
+The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](SECURITY.md).
 
 ## CLI reference
 
 | Option | Description |
 |---|---|
-| -o, --output <file> | Output protected JavaScript file. |
-| -r, --root <dir> | Project root used to resolve local relative imports. |
-| -p, --preserve <names> | Comma-separated names that must not be renamed. |
-| --compiler <cc> | Select GCC, Clang, or another compatible C compiler. |
-| --vm-hardening <level> | Dispatcher hardening: off, standard (default), or intense. |
-| --profile <name> | Build profile: native (default) or portable. |
-| --anti-debug | Compatibility alias for --anti-debug-policy enforce; native profile only. |
-| --anti-debug-policy <mode> | Anti-debug policy: off (default), observe, or enforce. |
-| --key <secret> | Require a runtime environment value for local VM initialization; the raw value is not bundled. |
-| --key-env <name> | Runtime key environment variable; defaults to JSCLOAK_KEY. |
-| --precheck <file.js> | Load a pre-initialization JavaScript check. |
-| --precheck-expected <value> | Expected result for the precheck. Required when configured. |
-| --no-compile | Skip native compilation; portable profile only. |
-| --no-wasm | Skip WebAssembly compilation. |
-| --no-vm | Disable custom VM compilation and use AST transformations only. |
-| --selective | Virtualize only explicitly selected or annotated functions. |
-| --vm-only <names> | Comma-separated top-level functions to force into the VM. |
-| --skip-vm <names> | Comma-separated top-level functions to keep outside the VM. |
-| --target-context <context> | Partial-VM binding context: cjs (default), esm, browser, or stripped. |
-| --no-rename | Disable identifier renaming. |
-| --no-const-enc | Disable AST constant transformation. |
-| --no-flatten | Disable AST control-flow flattening. |
-| --debug-telemetry | Enable gated diagnostics when JSCLOAK_DEBUG=1 is set. |
-| --force-recloak | Permit processing a file that already contains JSCloak output. |
-| --seed <integer> | Set a deterministic build seed. |
-| -q, --quiet | Suppress normal status output. |
-| -v, --version | Print the version. |
-| -h, --help | Print CLI help. |
+| `-o, --output <file>` | Output protected JavaScript file. |
+| `-r, --root <dir>` | Project root for resolving local imports. |
+| `-p, --preserve <names>` | Comma-separated names excluded from renaming. |
+| `--compiler <cc>` | Select a compatible C compiler. |
+| `--profile <name>` | Build profile: `native` (default) or `portable`. |
+| `--vm-hardening <level>` | Dispatcher hardening level. |
+| `--anti-debug-policy <mode>` | Anti-debug policy: `off`, `observe`, or `enforce`. |
+| `--anti-debug` | Compatibility alias for the enforcing policy. |
+| `--key <secret>` | Build-time input for local VM initialization. |
+| `--key-env <name>` | Runtime environment variable name; defaults to `JSCLOAK_KEY`. |
+| `--precheck <file.js>` | Load a pre-initialization JavaScript check. |
+| `--precheck-expected <value>` | Expected precheck result. |
+| `--no-compile` | Skip native compilation where the selected profile permits it. |
+| `--no-wasm` | Skip WebAssembly compilation. |
+| `--no-vm` | Disable VM compilation and use AST transformations only. |
+| `--selective` | Virtualize selected or annotated functions only. |
+| `--vm-only <names>` | Functions to force into the VM. |
+| `--skip-vm <names>` | Functions to keep outside the VM. |
+| `--target-context <context>` | Partial-VM binding context. |
+| `--no-rename` | Disable identifier renaming. |
+| `--no-const-enc` | Disable constant transformation. |
+| `--no-flatten` | Disable control-flow flattening. |
+| `--debug-telemetry` | Enable gated diagnostics. |
+| `--force-recloak` | Permit processing existing JSCloak output. |
+| `--seed <integer>` | Set a deterministic build seed. |
+| `-q, --quiet` | Suppress normal status output. |
+| `-v, --version` | Print the version. |
+| `-h, --help` | Print CLI help. |
 
-## Anti-debug policy
+## Testing
 
-Anti-debug checks are opt-in and have three modes:
+Run the complete test suite:
 
-- **off** — do not run the anti-debug observation/enforcement policy.
-- **observe** — collect supported environment signals without turning them into an enforcement decision.
-- **enforce** — apply the native runtime policy when supported; this mode requires the native profile.
+```sh
+npm test
+```
 
-The legacy **--anti-debug** flag is an alias for the enforcing mode. Use the explicit policy flag in new scripts so intended behaviour is clear.
+Install the optional TypeScript peer dependency first when running TypeScript integration cases. The suite covers CLI behaviour, transformed program execution, VM semantics, runtime validation, and native/WebAssembly integration where the local toolchain permits it.
 
-These checks rely on user-space operating-system signals. They are not a general detector for all debuggers, instrumentation frameworks, kernel-level tracing, or virtualized environments. See [SECURITY.md](SECURITY.md) for tested signals and scope limits.
-
-## Testing and CI
-
-Run the suite locally:
-
-    npm install --no-save --no-package-lock typescript@5.9.3
-    npm test
-
-The CI workflow targets:
-
-| Operating system | Node.js |
-|---|---|
-| Ubuntu 24.04 | 22.x and 24.x |
-| macOS 26 | 22.x and 24.x |
-| Windows 2022 | 22.x and 24.x |
-
-The matrix performs toolchain preflight checks and then runs the complete test suite. Platform-specific tests may be skipped when their underlying facility is not applicable. A skipped test is not equivalent to a runtime test on that platform.
-
-Read local Linux results and hosted matrix results separately. Do not infer Windows or macOS runtime compatibility from a Linux pass or workflow configuration alone; consult the GitHub Actions run records.
+When changing compiler or runtime code, add focused regression coverage and run the complete suite. Report platform-specific skips and toolchain limitations accurately.
 
 ## Project layout
 
 | Path | Purpose |
 |---|---|
-| jscloak.js | CLI entry point and build orchestration. |
-| src/bundler.js | Local module collection. |
-| src/lowerer.js | Syntax lowering. |
-| src/ast_obf.js | AST transformations and build-time randomization. |
-| src/vm_compiler.js | Custom VM compilation. |
-| src/vm_image.js | VM image validation and parsing. |
-| src/native_compiler.js | Native addon and WebAssembly build orchestration. |
-| src/runtime/ | Runtime templates, anti-debug policy, and hardening logic. |
-| src/packager.js | Protected bundle construction. |
-| tests/ | CLI, VM conformance, and runtime integration tests. |
-| reports/ | Phase reports and recorded local test output. |
-| DEVELOPMENT_ROADMAP.md | Staged development plan and completion status. |
-| SECURITY.md | Security model, threat assessment, and known limitations. |
+| `jscloak.js` | CLI entry point and build orchestration. |
+| `src/bundler.js` | Local module collection. |
+| `src/lowerer.js` | Syntax lowering. |
+| `src/ast_obf.js` | AST transformations. |
+| `src/vm_compiler.js` | Custom VM compilation. |
+| `src/native_compiler.js` | Native and WebAssembly build orchestration. |
+| `src/runtime/` | Runtime templates and hardening logic. |
+| `src/packager.js` | Generated artifact construction. |
+| `tests/` | Unit and integration tests. |
+| `SECURITY.md` | Security model, backend design, evidence, and limitations. |
 
-## Security notes
+## Security
 
-Obfuscation is not a cryptographic security boundary. Native code and WebAssembly can still be reverse-engineered or instrumented. A portable JavaScript fallback is client-side executable content and can be extracted. If a runtime key or precheck value reaches an untrusted client, it may ultimately be observed there.
+JSCloak increases the cost of casual inspection; it does not make a client-controlled program confidential or tamper-proof. Native binaries and WebAssembly can be analyzed, and runtime state can be observed by the process owner.
 
-A randomized opcode map, encrypted packaging, and native dispatcher hardening increase analysis work; they do not establish that the artifact is impossible to recover. Do not rely on obscurity for authorization, entitlement enforcement, or protection of long-lived secrets.
+The native profile reduces the number of packaged execution tiers. The portable profile trades some of that separation for compatibility and includes a more inspectable fallback. Runtime checks and anti-debugging signals can be bypassed and must not be used as the sole basis for trust or authorization.
 
-Anti-debug enforcement depends on user-space signals and can be bypassed or unavailable. The observe mode is distinct from enforcement, and the selected policy should be documented in the deployment context.
-
-Read [SECURITY.md](SECURITY.md) and the phase-specific security reports before using JSCloak in a security-sensitive deployment. Keep authoritative checks and secrets on a server you control.
+See [SECURITY.md](SECURITY.md) for the threat model, backend mechanisms, cryptographic limitations, and test evidence.
 
 ## Contributing
 
-Contributions are welcome. No prior approval is required to open an issue or submit a pull request.
+Contributions are welcome. Issues and pull requests should describe the problem, expected behaviour, and relevant test evidence.
 
-### Before proposing a change
-- Explain the problem, expected behaviour, and the reason for the proposed approach.
-- For bugs, provide a minimal reproduction and the observed versus expected result.
-- Include the operating system, Node.js version, architecture, compiler, and relevant toolchain versions when reporting build or runtime problems.
-- For security-sensitive findings, avoid posting exploit details publicly; use private vulnerability reporting where available or contact the maintainer privately.
+Before submitting a change:
 
-### Pull request expectations
+1. Include a minimal reproduction for bug fixes where practical.
+2. Add or update tests for runtime, compiler, or CLI changes.
+3. Run `npm test` and report the Node.js version, operating system, compiler, and skipped checks.
+4. Update documentation when changing user-facing behaviour or security assumptions.
+5. Do not commit generated bundles, native binaries, local environment files, credentials, or unrelated build output.
 
-1. Target the **testing** branch. It is the active integration branch.
-2. Keep each pull request focused and explain the compatibility impact.
-3. Add or update regression tests for compiler, VM, runtime, and CLI changes.
-4. Run **npm test** and include the result. Mention skipped or unexecuted platform checks explicitly.
-5. Update the README, roadmap, or security documentation when changing user-visible behaviour or the threat model.
-6. Do not commit credentials, environment files, generated protected bundles, native binaries, local artifacts, or unrelated formatting changes.
-
-The maintainer reviews changes on **testing**. Merging the development branch into **main** is a separate promotion step and is intentionally deferred until the staged work is complete and accepted.
-
-## Development branches
-
-- **main** — stable snapshot of the original implementation.
-- **testing** — active workcopy containing the staged VM, runtime, security, and cross-platform CI changes.
-
-The branches are intentionally kept separate during development. CI runs on pushes to **testing** and on pull requests targeting **main**.
+Pull requests should target **main**. Keep changes focused and explain compatibility impact and trade-offs. For suspected vulnerabilities, use GitHub private vulnerability reporting where available rather than publishing exploit details in a public issue.
 
 ## License
 
