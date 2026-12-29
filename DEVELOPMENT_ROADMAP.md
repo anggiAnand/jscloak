@@ -2,7 +2,7 @@
 
 **Working directory:** `jscloak-workcopy`  
 **Project version:** 1.0.0  
-**Status:** Phase 9 CI configured; hosted cross-platform validation pending  
+**Status:** Phase 9 CI remediation prepared; corrected hosted matrix rerun pending  
 **Scope:** VM correctness → backend parity → image integrity → runtime resilience → protection assessment → native-first artifact policy → cryptographic and runtime-policy review → cross-platform CI
 
 ## Live status dashboard — updated 2026-12-29
@@ -20,7 +20,7 @@
 | Phase 8 — anti-debug policy separation | **Complete (2026-12-29)** | Structured detector results, off/observe/enforce policy, KDF decoupling, non-destructive periodic rejection, and native/portable policy validation. Full suite: 65/65. See reports/PHASE8_ANTI_DEBUG_POLICY.md. |
 | Phase 9 — cross-platform CI | **Configured; hosted runs pending** | Added a 3-OS × 2-Node-version GitHub Actions matrix, explicit TypeScript fixture dependency, OS-specific native-link handling, Windows Node import-library lookup, PE export inspection, and platform-aware test gates. Linux local suite: 65/65. See reports/PHASE9_CROSS_PLATFORM_CI.md. |
 
-**Current activity:** Phases 0–8 are complete. Phase 9 implementation is configured in `.github/workflows/ci.yml` for Ubuntu 24.04, macOS 14, and Windows 2022 on Node.js 22.x and 24.x. The complete Linux-local suite passes 65/65 on Node.js 26.14.0. GitHub-hosted macOS/Windows runs have not yet executed; Phase 9 remains open until those results are reviewed and all platform-specific failures are resolved or documented. Phase 8 detector runtime semantics remain Linux-validated only. Phase 4 established tested lifecycle boundaries, not general memory-safety or concurrency guarantees.
+**Current activity:** Phases 0–8 are complete. Phase 9 targets Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x. First hosted run 52525703466 exposed a retired macOS runner label, TypeScript 5/6 deprecation-setting incompatibility, and missing Node PATH under the Windows MSYS2 minimal shell. The fixes are prepared locally: macOS 26, TypeScript-major-aware lowering with TypeScript 5.9.3 pinned for CI, and PowerShell Windows checks with explicit MSYS2 toolchain PATH. The full local suite passes 65/65 under TypeScript 5.9.3 on Node.js 26.14.0. A corrected hosted run remains the Phase 9 gate. Phase 8 detector runtime semantics remain Linux-validated only. Phase 4 established tested lifecycle boundaries, not general memory-safety or concurrency guarantees.
 
 **Phase 0 completion (2026-12-29):** BASE-01 completed in `reports/COVERAGE_MATRIX.md`; BASE-02 completed in `reports/BASELINE_2026-12-29.txt`; BASE-03 resolved without introducing a generic comparator because the existing test harness is sufficient. BASE-04 was completed in Phase 2 with exclusive-payload backend identity tests.
 

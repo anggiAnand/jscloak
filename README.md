@@ -65,7 +65,7 @@ Clone the repository and enter the project:
 
 Install TypeScript for TypeScript input and TypeScript-dependent integration fixtures:
 
-    npm install --no-save --no-package-lock typescript@5
+    npm install --no-save --no-package-lock typescript@5.9.3
 
 The CLI can be run directly with Node.js; no global installation is required.
 
@@ -165,7 +165,7 @@ These checks rely on user-space operating-system signals. They are not a general
 
 Run the suite locally:
 
-    npm install --no-save --no-package-lock typescript@5
+    npm install --no-save --no-package-lock typescript@5.9.3
     npm test
 
 The CI workflow targets:
@@ -173,7 +173,7 @@ The CI workflow targets:
 | Operating system | Node.js |
 |---|---|
 | Ubuntu 24.04 | 22.x and 24.x |
-| macOS 14 | 22.x and 24.x |
+| macOS 26 | 22.x and 24.x |
 | Windows 2022 | 22.x and 24.x |
 
 The matrix performs toolchain preflight checks and then runs the complete test suite. Platform-specific tests may be skipped when their underlying facility is not applicable. A skipped test is not equivalent to a runtime test on that platform.
