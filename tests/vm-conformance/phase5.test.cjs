@@ -544,13 +544,18 @@ test("[PHASE-5] protection-strength evidence assessment", async (t) => {
 
     await t.test("[PHASE-5][PROTECT-06] security claims are traceable and absolute protection language is removed", () => {
       const security = fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8");
+      const roadmap = fs.readFileSync(path.join(ROOT, "DEVELOPMENT_ROADMAP.md"), "utf8");
       assert.match(security, /client-side code protection is not a security boundary/i);
-      assert.match(security, /PROTECT-01/);
-      assert.match(security, /PROTECT-02/);
-      assert.match(security, /PROTECT-03/);
-      assert.match(security, /PROTECT-04/);
-      assert.match(security, /PROTECT-05/);
-      assert.match(security, /reports\/PHASE5_PROTECTION_ASSESSMENT\.md/);
+      assert.match(security, /src\/native_compiler\.js/);
+      assert.match(security, /src\/runtime\/anti_debug\.js/);
+      assert.match(security, /src\/runtime\/vm_hardening\.js/);
+      assert.match(security, /src\/vm_image\.js/);
+      assert.match(security, /tests\/vm-conformance\/phase5\.test\.cjs/);
+      assert.match(security, /DEVELOPMENT_ROADMAP\.md/);
+      for (const id of ["PROTECT-01", "PROTECT-02", "PROTECT-03", "PROTECT-04", "PROTECT-05"]) {
+        assert.ok(roadmap.includes(id), `missing roadmap evidence for ${id}`);
+      }
+      assert.doesNotMatch(security, /PHASE5_PROTECTION_ASSESSMENT\.md/i);
       assert.doesNotMatch(security, /Zero plaintext user strings/i);
       assert.doesNotMatch(security, /Blocked on user code/i);
       assert.doesNotMatch(security, /portable integrity checks run across Node, Bun/i);

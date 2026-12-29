@@ -4,7 +4,7 @@ This document describes the security boundary, runtime backends, implementation 
 
 ## 1. Security boundary
 
-**Code running on a machine controlled by its user can ultimately be inspected, instrumented, or modified.** JSCloak raises analysis cost; it does not provide confidentiality for client-side code or secrets.
+**Client-side code protection is not a security boundary.** A user who controls the machine can inspect, instrument, or modify code running on it. JSCloak raises analysis cost but does not provide confidentiality for client-side code or secrets.
 
 Do not distribute authoritative API credentials, private signing keys, database credentials, payment secrets, or authorization decisions in a client bundle. Keep those operations on a server the client does not control.
 
@@ -85,14 +85,12 @@ The lifecycle tests cover selected recursion, re-entry, cleanup, and concurrent 
 
 ## 7. Cross-platform validation
 
-The hosted matrix currently provides successful complete-suite results for:
+A previous hosted run, [52545041331](https://github.com/anggiAnand/jscloak/actions/runs/52545041331), passed the complete suite on Ubuntu 24.04 with Node.js 22 and 24, Windows 2022 with Node.js 22 and 24, and macOS 26 with Node.js 24. The macOS 26 / Node.js 22 job was cancelled before execution and is not a passing result.
 
-- Ubuntu 24.04 with Node.js 22 and 24.
-- Windows 2022 with Node.js 22 and 24.
-- macOS 26 with Node.js 24.
+Those results apply only to the revision tested by that run; they do not validate later commits. Every subsequent revision must pass its own hosted matrix before being described as cross-platform validated. Local Linux regression evidence and platform-specific skips must not be represented as runtime validation on other operating systems.
 
-The macOS 26 / Node.js 22 job in the latest hosted run was cancelled before execution. It is not a passing result. Local Linux regression evidence and platform-specific skips must not be represented as runtime validation on other operating systems.
+## 8. Implementation and verification references
 
-The latest recorded run is [52545041331](https://github.com/anggiAnand/jscloak/actions/runs/52545041331). The macOS 26 / Node.js 22 job remains unverified because it was cancelled before execution.
+The mechanisms described here are implemented in `src/native_compiler.js`, `src/runtime/anti_debug.js`, `src/runtime/vm_hardening.js`, and `src/vm_image.js`. Their Phase 5 regression coverage is in `tests/vm-conformance/phase5.test.cjs`; evidence and platform limitations are tracked in `DEVELOPMENT_ROADMAP.md`.
 
 **Operational conclusion:** The native profile removes the portable VM fallback representations, but its native binary remains extractable and the running process remains observable. The portable profile improves compatibility by including additional execution tiers, including a JavaScript fallback that is more directly inspectable. Neither profile protects secrets or authoritative decisions placed on a client-controlled machine.
