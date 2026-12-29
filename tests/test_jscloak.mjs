@@ -4,6 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import "./vm-conformance/todo.test.cjs";
+import "./vm-conformance/phase1.test.cjs";
+import "./vm-conformance/phase2.test.cjs";
+import "./vm-conformance/phase3.test.cjs";
+import "./vm-conformance/phase4.test.cjs";
+import "./vm-conformance/phase5.test.cjs";
+import "./vm-conformance/phase6.test.cjs";
+import "./vm-conformance/phase7.test.cjs";
+import "./vm-conformance/phase8.test.cjs";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,14 +21,54 @@ const ROOT = path.resolve(__dirname, "..");
 const CLI = path.join(ROOT, "jscloak.js");
 
 function runNode(args, opts = {}) {
-  return spawnSync(process.execPath, args, {
+  const isCliBuild = args[0] === CLI && args.length > 1 && !args.includes("--help") && !args.includes("--version");
+  const commandArgs = isCliBuild && !args.includes("--profile")
+    ? [args[0], "--profile", "portable", ...args.slice(1)]
+    : args;
+  const { env: extraEnv, ...spawnOptions } = opts;
+  return spawnSync(process.execPath, commandArgs, {
     encoding: "utf8",
-    ...opts,
+    ...spawnOptions,
+    env: {
+      ...process.env,
+      JSCLOAK_SUPPRESS_FALLBACK_WARNING: "1",
+      ...(extraEnv || {}),
+    },
   });
 }
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "jscloak_test_"));
+}
+
+function readNativeSymbols(nodeFile) {
+  if (process.platform === "win32") {
+    const output = execFileSync("objdump", ["-p", nodeFile], { encoding: "utf8" });
+    const marker = "[Ordinal/Name Pointer] Table";
+    const table = output.split(marker)[1];
+    if (!table) throw new Error("PE addon has no export-name table");
+    const names = [];
+    for (const line of table.split(String.fromCharCode(10))) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (names.length) break;
+        continue;
+      }
+      if (!trimmed.startsWith("[")) break;
+      const close = trimmed.indexOf("]");
+      if (close < 0) continue;
+      const name = trimmed.slice(close + 1).trim().split(" ")[0];
+      if (name) names.push(name.replace(/^_/, ""));
+    }
+    return names;
+  }
+
+  const args = process.platform === "darwin"
+    ? ["-gU", nodeFile]
+    : ["-D", "--defined-only", nodeFile];
+  const output = execFileSync("nm", args, { encoding: "utf8" });
+  return output.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean)
+    .map((line) => line.replaceAll(String.fromCharCode(9), " ").split(" ").filter(Boolean).pop().replace(/^_/, ""));
 }
 
 test("complex ES2023 + TypeScript single-file across .node, .wasm, JS fallback, and Bun", () => {
@@ -222,7 +271,7 @@ console.log(JSON.stringify({ tag: cfg.tag, calc: mulAdd(4, 5), circ: a.fa(4) }))
   }
 });
 
-test("--native-only strict mode, no fallback/eval, mismatch rejection, and dlopen cleanup", () => {
+test("native profile strict mode, no fallback/eval, mismatch rejection, and dlopen cleanup", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "strict.ts");
@@ -239,7 +288,7 @@ runCheck("NAT").then((r) => console.log(r));
       "utf8"
     );
 
-    const build = runNode([CLI, src, "-o", out, "--native-only", "-q"]);
+    const build = runNode([CLI, src, "-o", out, "--profile", "native", "-q"]);
     assert.equal(build.status, 0, build.stderr + build.stdout);
 
     const stub = fs.readFileSync(out, "utf8");
@@ -252,12 +301,13 @@ runCheck("NAT").then((r) => console.log(r));
     assert.equal(okRun.status, 0, okRun.stderr);
     assert.equal(okRun.stdout.trim(), "NAT_VERIFIED");
 
-    // JSCLOAK_FALLBACK=1 must fail
+    // JSCLOAK_FALLBACK=1 must fail without exposing the internal build mode.
     const fbRun = runNode([out], { env: { ...process.env, JSCLOAK_FALLBACK: "1" } });
     assert.notEqual(fbRun.status, 0);
-    assert.ok(fbRun.stderr.includes("native-only"));
+    assert.ok(fbRun.stderr.includes("E0"));
+    assert.ok(!fbRun.stderr.includes("native-only"));
 
-    // Platform mismatch must fail clearly
+    // Platform mismatch must fail with the same opaque infrastructure error.
     const mmCode = `
       Object.defineProperty(process, "platform", { value: "android" });
       Object.defineProperty(process, "arch", { value: "arm64" });
@@ -265,7 +315,8 @@ runCheck("NAT").then((r) => console.log(r));
     `;
     const mmRun = runNode(["-e", mmCode]);
     assert.notEqual(mmRun.status, 0);
-    assert.ok(mmRun.stderr.includes("android/arm64"));
+    assert.ok(mmRun.stderr.includes("E0"));
+    assert.ok(!mmRun.stderr.includes("android/arm64"));
 
     // dlopen failure must clean up temp .node immediately
     const tdir = makeTempDir();
@@ -283,13 +334,13 @@ runCheck("NAT").then((r) => console.log(r));
       `;
       const dlRun = runNode(["-e", dlCode]);
       assert.equal(dlRun.status, 0, dlRun.stderr);
-      assert.ok(dlRun.stdout.includes("CAUGHT:mock_dlopen_err"));
+      assert.ok(dlRun.stdout.includes("CAUGHT:E0"));
       assert.ok(dlRun.stdout.includes("LEFT:0"));
     } finally {
       fs.rmSync(tdir, { recursive: true, force: true });
     }
 
-    // async function* rejected under --native-only, allowed in Hybrid mode
+    // async function* rejected under the native profile, allowed in Hybrid mode
     const agSrc = path.join(dir, "agen.js");
     fs.writeFileSync(
       agSrc,
@@ -297,7 +348,7 @@ runCheck("NAT").then((r) => console.log(r));
 (async () => { let s = 0; for await (const x of agen()) s += x; console.log(s); })();\n`,
       "utf8"
     );
-    const agNative = runNode([CLI, agSrc, "-o", path.join(dir, "ag_n.js"), "--native-only"]);
+    const agNative = runNode([CLI, agSrc, "-o", path.join(dir, "ag_n.js"), "--profile", "native"]);
     assert.notEqual(agNative.status, 0);
     assert.ok(agNative.stderr.includes("async generator"));
 
@@ -374,8 +425,8 @@ test("missing toolchain warnings, --help without deps, and recursive-cloak guard
     assert.equal(runOut.status, 0, runOut.stderr);
     assert.equal(runOut.stdout.trim(), "HI_TERMUX_JS");
 
-    // Empty PATH with --native-only fails cleanly without traceback
-    const strict = runNode([CLI, src, "-o", path.join(dir, "s.js"), "--native-only"], {
+    // Empty PATH with the native profile fails cleanly without traceback
+    const strict = runNode([CLI, src, "-o", path.join(dir, "s.js"), "--profile", "native"], {
       env: { ...process.env, PATH: "", TERMUX_VERSION: "0.118" },
     });
     assert.equal(strict.status, 1);
@@ -405,7 +456,7 @@ test("missing toolchain warnings, --help without deps, and recursive-cloak guard
   }
 });
 
-test("compiled .node addon exports only napi_register_module_v1 and hides secrets", async () => {
+test("compiled .node addon exports only Node-API registration/version symbols and hides secrets", async () => {
   const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
   const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
   const { compileNativeNodeAddon } = await import(path.join(ROOT, "src", "native_compiler.js"));
@@ -432,12 +483,11 @@ test("compiled .node addon exports only napi_register_module_v1 and hides secret
     const nodeFile = path.join(dir, "test.node");
     fs.writeFileSync(nodeFile, nat.nodeBytes);
 
-    const nmOut = execFileSync("nm", ["-D", "--defined-only", nodeFile], { encoding: "utf8" });
-    const syms = nmOut
-      .trim()
-      .split("\n")
-      .map((l) => l.trim().split(/\s+/).pop());
-    assert.ok(syms.every((s) => s.startsWith("napi_register_module") || s.startsWith("node_api_")));
+    const syms = readNativeSymbols(nodeFile);
+    assert.ok(syms.length > 0, "native add-on must expose at least one module symbol");
+    assert.ok(syms.every((symbol) =>
+      symbol.startsWith("napi_register_module") || symbol.startsWith("node_api_")
+    ), "unexpected native add-on symbols: " + syms.join(", "));
 
     const strOut = execFileSync("strings", [nodeFile], { encoding: "utf8" });
     assert.ok(!strOut.includes("MY_BINARY_SECRET_TOKEN_XYZ"));
@@ -455,14 +505,14 @@ test("--compiler clang and interactive prompt mode", () => {
 
     // 1. Explicit --compiler clang
     const outClang = path.join(dir, "clang_out.js");
-    const bc = runNode([CLI, src, "-o", outClang, "--compiler", "clang", "--native-only", "-q"]);
+    const bc = runNode([CLI, src, "-o", outClang, "--compiler", "clang", "--profile", "native", "-q"]);
     assert.equal(bc.status, 0, bc.stderr + bc.stdout);
     const rc = runNode([outClang]);
     assert.equal(rc.status, 0, rc.stderr);
     assert.equal(rc.stdout.trim(), "CLANG_INTER_OK 42");
 
     // 2. Interactive mode (no CLI args)
-    const stdinData = `${src}\n${out}\n\n\ny\ny\n`;
+    const stdinData = `${src}\n${out}\n\n\n\n`;
     const bi = runNode([CLI], { input: stdinData });
     assert.equal(bi.status, 0, bi.stderr + bi.stdout);
     assert.ok(!fs.readFileSync(out, "utf8").includes("_D_F"));
@@ -658,7 +708,7 @@ console.log(JSON.stringify({
   }
 });
 
-test("--native-only supports .json modules, BigIntLiteral, and object-literal getters/setters", () => {
+test("native profile supports .json modules, BigIntLiteral, and object-literal getters/setters", () => {
   const dir = makeTempDir();
   try {
     fs.writeFileSync(path.join(dir, "cfg.json"), '{"key":"NATIVE_JSON_SECRET","n":21}', "utf8");
@@ -680,7 +730,7 @@ console.log(JSON.stringify({ key: cfg.key, v: obj.val, big: big.toString() }));
       "utf8"
     );
 
-    const build = runNode([CLI, entry, "-o", out, "--native-only", "--no-wasm", "-q"]);
+    const build = runNode([CLI, entry, "-o", out, "--profile", "native", "--no-wasm", "-q"]);
     assert.equal(build.status, 0, build.stderr + build.stdout);
     const bundleText = fs.readFileSync(out, "utf8");
     assert.ok(!bundleText.includes("_D_F"));
@@ -902,7 +952,7 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
       src,
       "-o",
       outNative,
-      "--native-only",
+      "--profile", "native",
       "--vm-hardening",
       "intense",
       "--anti-debug",
@@ -925,7 +975,7 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
       assert.ok(!txt.includes("UNLOCKED_OK"), "Payload string leaked in bundle");
     }
 
-    // Valid key + valid precheck succeeds on .node, .wasm, fallback, and --native-only
+    // Valid key + valid precheck succeeds on .node, .wasm, fallback, and native profile
     for (const [label, target, extra] of [
       ["hyb .node", outHybrid, {}],
       ["hyb .wasm", outHybrid, { JSCLOAK_FORCE_WASM: "1" }],
@@ -1045,7 +1095,8 @@ test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --sel
     assert.equal(standaloneCheck.status, 0, standaloneCheck.stderr);
     assert.equal(standaloneCheck.stdout.trim(), "55:13");
 
-    // 2. --anti-debug + LD_PRELOAD positive rejection in --native-only
+    // 2. Linux-specific LD_PRELOAD positive-signal integration.
+    if (process.platform === "linux") {
     const adSrc = path.join(dir, "ad.js");
     const adOut = path.join(dir, "ad_out.js");
     fs.writeFileSync(adSrc, `console.log("CLEAN_NO_TRACE");\n`, "utf8");
@@ -1054,7 +1105,7 @@ test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --sel
       adSrc,
       "-o",
       adOut,
-      "--native-only",
+      "--profile", "native",
       "--vm-hardening",
       "intense",
       "--anti-debug",
@@ -1069,9 +1120,10 @@ test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --sel
     const preloadAd = runNode([adOut], {
       env: { ...process.env, LD_PRELOAD: standaloneNode },
     });
-    assert.notEqual(preloadAd.status, 0, "LD_PRELOAD must disrupt --anti-debug KDF");
+    assert.notEqual(preloadAd.status, 0, "LD_PRELOAD instrumentation signal must be rejected by the native enforce policy");
+    }
 
-    // 3. Inline /* @cloak-precheck */ inside .ts + numeric --precheck-expected + --native-only intense
+    // 3. Inline /* @cloak-precheck */ inside .ts + numeric --precheck-expected + native profile intense
     const inlSrc = path.join(dir, "inl.ts");
     const inlOut = path.join(dir, "inl_out.js");
     fs.writeFileSync(
@@ -1093,7 +1145,7 @@ console.log("GATE_NUM:" + runApp(21));
       inlSrc,
       "-o",
       inlOut,
-      "--native-only",
+      "--profile", "native",
       "--vm-hardening",
       "intense",
       "--precheck-expected",
@@ -1189,7 +1241,7 @@ test("[AUDIT-11] guards re-entrant _addon.exports init, verifies proof on READY,
     fs.writeFileSync(nodeFile, nat.nodeBytes);
     const entryId = vmRes.modules[0].vmEntryFnId;
 
-    // 1. Re-entrant BigInt hook inside vm_bootstrap triggers ERR_JSC_REENTRY -> fails init cleanly or catches re-entry
+    // 1. Re-entrant BigInt hook inside vm_bootstrap fails init with the same opaque E0 infrastructure error
     const reOut = runNode([
       "-e",
       `
@@ -1214,7 +1266,7 @@ test("[AUDIT-11] guards re-entrant _addon.exports init, verifies proof on READY,
     ]);
     assert.equal(reOut.status, 0, reOut.stderr);
     const reJson = JSON.parse(reOut.stdout);
-    assert.equal(reJson.reentryErr, "ERR_JSC_REENTRY:E5");
+    assert.equal(reJson.reentryErr, "E0:E0");
     assert.equal(reJson.ans, 47);
 
     // 2. Subsequent call on READY rejects wrong/missing proof, accepts matching proof
@@ -1235,8 +1287,8 @@ test("[AUDIT-11] guards re-entrant _addon.exports init, verifies proof on READY,
     assert.equal(readyOut.status, 0, readyOut.stderr);
     assert.deepEqual(JSON.parse(readyOut.stdout), {
       same: true,
-      badCode: "ERR_JSC_PROOF",
-      missCode: "ERR_JSC_PROOF",
+      badCode: "E0",
+      missCode: "E0",
     });
 
     // 3. Concurrent worker_threads isolated VMState instances
@@ -1274,7 +1326,7 @@ test("[AUDIT-05] stages .node with 0600 + wx, immediately unlinks on POSIX after
     const src = path.join(dir, "u5.js");
     const out = path.join(dir, "u5_out.js");
     fs.writeFileSync(src, `exports.ping = (n) => "U5_" + (n + 1);`, "utf8");
-    const b = runNode([CLI, src, "-o", out, "--native-only", "-q"]);
+    const b = runNode([CLI, src, "-o", out, "--profile", "native", "-q"]);
     assert.equal(b.status, 0, b.stderr + b.stdout);
 
     // 1. Immediate unlink check via fs spies (without mutating process.dlopen so anti-tamper stays intact)
@@ -1313,11 +1365,12 @@ test("[AUDIT-05] stages .node with 0600 + wx, immediately unlinks on POSIX after
       `,
     ]);
     assert.equal(spyOut.status, 0, spyOut.stderr);
+    const immediateUnlink = process.platform !== "win32";
     assert.deepEqual(JSON.parse(spyOut.stdout), {
       capturedWrite: { mode: 0o600, flag: "wx" },
-      unlinkedDuringRequire: true,
-      existsAfterRequire: false,
-      stageEntriesLeft: 0,
+      unlinkedDuringRequire: immediateUnlink,
+      existsAfterRequire: !immediateUnlink,
+      stageEntriesLeft: immediateUnlink ? 0 : 1,
       ping: "U5_42",
     });
 
@@ -1881,9 +1934,9 @@ test("[AUDIT-01] rejects direct, cross-realm, and getter-trap hooks on process.d
       "utf8"
     );
 
-    assert.equal(runNode([CLI, src, "--native-only", "-o", outNative, "-q"]).status, 0);
+    assert.equal(runNode([CLI, src, "--profile", "native", "-o", outNative, "-q"]).status, 0);
     assert.equal(runNode([CLI, src, "-o", outHybrid, "-q"]).status, 0);
-    assert.equal(runNode([CLI, src, "--native-only", "--debug-telemetry", "-o", outTelem, "-q"]).status, 0);
+    assert.equal(runNode([CLI, src, "--profile", "native", "--debug-telemetry", "-o", outTelem, "-q"]).status, 0);
 
     // Release bundle must not ship telemetry hint strings
     const relSrc = fs.readFileSync(outNative, "utf8");
@@ -1989,7 +2042,7 @@ test("[AUDIT-01] rejects direct, cross-realm, and getter-trap hooks on process.d
       );
       assert.equal(r.status, 0, `${v.name} crashed unexpectedly: ${r.stderr}`);
       const parsed = JSON.parse(r.stdout.trim());
-      assert.equal(parsed.msg, "ERR_JSC_ENV", `${v.name} should fail with normalized ERR_JSC_ENV`);
+      assert.equal(parsed.msg, "E0", `${v.name} should fail with an opaque normalized error`);
       assert.equal(parsed.trapFired, false, `${v.name} getter trap should not be invoked`);
     }
 
@@ -2006,7 +2059,7 @@ test("[AUDIT-01] rejects direct, cross-realm, and getter-trap hooks on process.d
       { env: { ...process.env, JSCLOAK_DEBUG: "1" } }
     );
     assert.equal(telemRun.status, 0, telemRun.stderr);
-    assert.equal(telemRun.stdout.trim(), "ERR_JSC_ENV");
+    assert.equal(telemRun.stdout.trim(), "E0");
     assert.ok(telemRun.stderr.includes("[jscloak:telemetry] hook-reject:writeFileSync"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2017,7 +2070,7 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
   const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
   const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
   const { buildNativeCSource } = await import(path.join(ROOT, "src", "runtime/vm_core_tpl.js"));
-  const { compileNativeNodeAddon, whichSync, findNodeIncludeDir } = await import(
+  const { compileNativeNodeAddon, whichSync, findNodeIncludeDir, findNodeImportLibrary, buildNativeLinkArgs } = await import(
     path.join(ROOT, "src", "native_compiler.js")
   );
   const ccBin = whichSync("gcc") || whichSync("clang") || "cc";
@@ -2042,7 +2095,9 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
       { rng }
     );
 
-    for (const cc of ["gcc", "clang"]) {
+    const availableCompilers = ["gcc", "clang"].filter((compiler) => whichSync(compiler));
+    assert.ok(availableCompilers.length > 0, "AUDIT-02 requires GCC or Clang");
+    for (const cc of availableCompilers) {
       const nat = compileNativeNodeAddon(vmRes.vmImage, vmRes.opcodes, createRng(777123n), {
         vmHardening: "intense",
         antiDebug: true,
@@ -2061,7 +2116,7 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
     const cliSrc = path.join(dir, "worker_ad.js");
     const cliOut = path.join(dir, "worker_ad_out.js");
     fs.writeFileSync(cliSrc, `exports.work = function(x) { var a = 0; for (var i = 0; i < x; i++) a += i; return a; };\n`, "utf8");
-    assert.equal(runNode([CLI, cliSrc, "--native-only", "--anti-debug", "-o", cliOut, "-q"]).status, 0);
+    assert.equal(runNode([CLI, cliSrc, "--profile", "native", "--anti-debug", "-o", cliOut, "-q"]).status, 0);
     const wRun = runNode([
       "-e",
       `
@@ -2093,10 +2148,16 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
       antiDebug: true,
     });
     const patchedC = rawC.replace(
-      "static uint32_t jsc_runtime_tracer_check(void) {",
-      `static volatile int jsc_mock_traced = 0;\n` +
-        `static napi_value jsc_toggle_mock_tracer(napi_env env, napi_callback_info info) { jsc_mock_traced = 1; return NULL; }\n` +
-        `static uint32_t jsc_runtime_tracer_check(void) { if (jsc_mock_traced) return 0x41a3u;`
+      "static JSCEnvObservation jsc_runtime_tracer_check(void) {",
+      "static volatile int jsc_mock_traced = 0;\n" +
+        "static napi_value jsc_toggle_mock_tracer(napi_env env, napi_callback_info info) { jsc_mock_traced = 1; return NULL; }\n" +
+        "static JSCEnvObservation jsc_runtime_tracer_check(void) {"
+    ).replace(
+      /uint32_t _ad_next = [^;]+;/g,
+      "uint32_t _ad_next = 0u;"
+    ).replace(
+      "JSCEnvObservation observation = jsc_env_probe();",
+      "JSCEnvObservation observation = jsc_env_probe(); if (jsc_mock_traced) observation.signals |= JSC_AD_SIGNAL_TRACER;"
     ).replace(
       "  napi_value init_fn;",
       "  napi_value tfn = NULL; napi_create_function(env, NULL, 0, jsc_toggle_mock_tracer, NULL, &tfn);\n  napi_value init_fn;"
@@ -2106,14 +2167,33 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
     );
 
     const incDir = findNodeIncludeDir();
+    const nodeLibFile = process.platform === "win32" ? findNodeImportLibrary() : null;
     const simC = path.join(dir, "sim.c");
     const simNode = path.join(dir, "sim.node");
     fs.writeFileSync(simC, patchedC, "utf8");
     const sanitize = process.env.JSCLOAK_ASAN === "1";
-    const cFlags = sanitize
-      ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-shared", "-fPIC", `-I${incDir}`, "-lm"]
-      : ["-O2", "-shared", "-fPIC", `-I${incDir}`, "-lm"];
-    execFileSync(ccBin, [...cFlags, simC, "-o", simNode]);
+    const compileSimulationAddon = (inputC, outputNode) => {
+      const objectFile = outputNode + ".o";
+      const exportFile = outputNode + ".exports.ver";
+      fs.writeFileSync(exportFile, [
+        "{",
+        "  global: napi_register_module_v1; node_api_module_get_api_version_v1;",
+        "  local: *;",
+        "};",
+        "",
+      ].join(String.fromCharCode(10)), "utf8");
+      const compileFlags = sanitize
+        ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile]
+        : ["-O2", "-g0", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", inputC, "-o", objectFile];
+      execFileSync(ccBin, compileFlags);
+      const linkArgs = (fallback) => buildNativeLinkArgs({
+        platform: process.platform, sanitize, fallback,
+        verFile: exportFile, oFile: objectFile, outFile: outputNode, nodeLibFile,
+      });
+      try { execFileSync(ccBin, linkArgs(false)); }
+      catch (error) { execFileSync(ccBin, linkArgs(true)); }
+    };
+    compileSimulationAddon(simC, simNode);
 
     const entryId = vmRes.modules[0].vmEntryFnId;
     const simRun = runNode([
@@ -2127,7 +2207,7 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
       const exp = {};
       runFn(${entryId}, exp, [exp, () => {}, { exports: exp }, "a", "."]);
       assert.equal(exp.spin(10), 45);
-      // Toggle simulated post-init tracer attachment: within bounded repeated calls / ticks it detects and throws ERR_JSC_ENV cleanly
+      // Toggle simulated post-init tracer attachment: within bounded repeated calls / ticks it rejects cleanly with the generic infrastructure error
       m.exports._dbgSim();
       let caught = null;
       for (let k = 0; k < 20; k++) {
@@ -2139,23 +2219,50 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
         }
       }
       assert.ok(caught, "expected post-init tracer check to reject");
-      assert.equal(caught.code, "ERR_JSC_ENV");
+      assert.equal(caught.code, "E0");
       console.log("POST_INIT_AD_OK");
       `,
     ]);
     assert.equal(simRun.status, 0, simRun.stderr);
     assert.equal(simRun.stdout.trim(), "POST_INIT_AD_OK");
+
+    // The identical periodic detector signal must remain non-blocking in observe mode.
+    const patchedObserveC = patchedC.replace(
+      "#define JSC_AD_POLICY_MODE 2u",
+      "#define JSC_AD_POLICY_MODE 1u"
+    );
+    assert.notEqual(patchedObserveC, patchedC, "observe policy mode was not emitted");
+    const observeCFile = path.join(dir, "sim_observe.c");
+    const observeNode = path.join(dir, "sim_observe.node");
+    fs.writeFileSync(observeCFile, patchedObserveC, "utf8");
+    compileSimulationAddon(observeCFile, observeNode);
+    const observeScript = [
+      "if (process.env.JSCLOAK_ASAN === \"1\") delete process.env.LD_PRELOAD;",
+      "const assert = require(\"node:assert/strict\");",
+      "const m = { exports: {} };",
+      "process.dlopen(m, " + JSON.stringify(observeNode) + ");",
+      "const runFn = m.exports({ console });",
+      "const exp = {};",
+      "runFn(" + entryId + ", exp, [exp, () => {}, { exports: exp }, \"a\", \".\"]);",
+      "assert.equal(exp.spin(10), 45);",
+      "m.exports._dbgSim();",
+      "for (let k = 0; k < 20; k++) assert.equal(exp.spin(50), 1225);",
+      "console.log(\"POST_INIT_AD_OBSERVE_OK\");",
+    ].join("\n");
+    const observeRun = runNode(["-e", observeScript]);
+    assert.equal(observeRun.status, 0, observeRun.stderr);
+    assert.equal(observeRun.stdout.trim(), "POST_INIT_AD_OBSERVE_OK");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("[AUDIT-04] uses KnownBits-resistant emitOpaquePred variants and non-elidable jsc_memzero across all vm_init_call exits", async () => {
+test("[AUDIT-04] uses KnownBits-resistant emitOpaquePred variants and non-elidable platform memory-zeroing across vm_init_call exits", async () => {
   const { emitOpaquePred } = await import(path.join(ROOT, "src", "runtime/vm_hardening.js"));
   const { compileBundleToVM } = await import(path.join(ROOT, "src", "vm_compiler.js"));
   const { createRng } = await import(path.join(ROOT, "src", "ast_obf.js"));
   const { buildNativeCSource } = await import(path.join(ROOT, "src", "runtime/vm_core_tpl.js"));
-  const { findNodeIncludeDir, whichSync } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const { findNodeIncludeDir, findNodeImportLibrary, whichSync, buildNativeLinkArgs } = await import(path.join(ROOT, "src", "native_compiler.js"));
   const ccBin = whichSync("gcc") || whichSync("clang") || "cc";
 
   const dir = makeTempDir();
@@ -2230,24 +2337,53 @@ int main(void) {
       vmHardening: "standard",
       externalProof: proof,
     });
-    assert.ok(cSrc.includes("explicit_bzero"), "jsc_memzero must use explicit_bzero on glibc");
+    if (process.platform === "linux") {
+      assert.ok(cSrc.includes("explicit_bzero"), "Linux/glibc jsc_memzero must use explicit_bzero");
+    } else if (process.platform === "win32") {
+      assert.ok(cSrc.includes("SecureZeroMemory"), "Windows jsc_memzero must use SecureZeroMemory");
+    } else {
+      assert.ok(cSrc.includes("volatile uint8_t *v"), "macOS jsc_memzero must use the non-elidable volatile fallback");
+    }
     assert.ok(cSrc.includes("JSC_INIT_RET"), "vm_init_call must route all returns through JSC_INIT_RET");
 
     const incDir = findNodeIncludeDir();
+    const nodeLibFile = process.platform === "win32" ? findNodeImportLibrary() : null;
     const asmOut = execFileSync("clang", ["-O2", "-S", `-I${incDir}`, "-xc", "-", "-o", "-"], {
       input: cSrc,
       encoding: "utf8",
     });
-    assert.ok(asmOut.includes("explicit_bzero"), "Clang -O2 must not eliminate explicit_bzero");
+    if (process.platform === "linux") {
+      assert.ok(asmOut.includes("explicit_bzero"), "Clang -O2 must not eliminate explicit_bzero");
+    } else if (process.platform === "darwin") {
+      assert.match(asmOut, /jsc_memzero/, "Clang -O2 must retain the macOS volatile zeroing routine");
+    } else {
+      assert.ok(cSrc.includes("SecureZeroMemory"), "Windows source must use the platform secure-zero API");
+      assert.ok(asmOut.length > 0, "Clang must emit Windows runtime assembly");
+    }
 
     const addonFile = path.join(dir, "memzero.node");
     const cFile = path.join(dir, "memzero.c");
     fs.writeFileSync(cFile, cSrc, "utf8");
     const sanitize = process.env.JSCLOAK_ASAN === "1";
-    const cFlags = sanitize
-      ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-shared", "-fPIC", `-I${incDir}`, "-lm"]
-      : ["-O2", "-shared", "-fPIC", `-I${incDir}`, "-lm"];
-    execFileSync(ccBin, [...cFlags, cFile, "-o", addonFile]);
+    const addonObject = addonFile + ".o";
+    const exportFile = addonFile + ".exports.ver";
+    fs.writeFileSync(exportFile, [
+      "{",
+      "  global: napi_register_module_v1; node_api_module_get_api_version_v1;",
+      "  local: *;",
+      "};",
+      "",
+    ].join(String.fromCharCode(10)), "utf8");
+    const compileFlags = sanitize
+      ? ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject]
+      : ["-O2", "-g0", "-fPIC", "-fvisibility=hidden", "-I" + incDir, "-c", cFile, "-o", addonObject];
+    execFileSync(ccBin, compileFlags);
+    const addonLinkArgs = (fallback) => buildNativeLinkArgs({
+      platform: process.platform, sanitize, fallback,
+      verFile: exportFile, oFile: addonObject, outFile: addonFile, nodeLibFile,
+    });
+    try { execFileSync(ccBin, addonLinkArgs(false)); }
+    catch (error) { execFileSync(ccBin, addonLinkArgs(true)); }
 
     const pCheck = runNode([
       "-e",
@@ -2256,14 +2392,14 @@ int main(void) {
       // Bad initial proof -> JSC_INIT_FAILED + wiped stack
       const m1 = { exports: {} };
       process.dlopen(m1, ${JSON.stringify(addonFile)});
-      assert.throws(() => m1.exports({}, Buffer.alloc(32, 0x01)), (e) => e.code === "ERR_JSC_INIT_FAILED");
-      assert.throws(() => m1.exports({}, Buffer.alloc(32, 0xab)), (e) => e.code === "ERR_JSC_INIT_FAILED");
+      assert.throws(() => m1.exports({}, Buffer.alloc(32, 0x01)), (e) => e.code === "E0");
+      assert.throws(() => m1.exports({}, Buffer.alloc(32, 0xab)), (e) => e.code === "E0");
 
       // Valid init + wrong READY proof + valid READY proof
       const m2 = { exports: {} };
       process.dlopen(m2, ${JSON.stringify(addonFile)});
       const runFn = m2.exports({}, Buffer.alloc(32, 0xab));
-      assert.throws(() => m2.exports({}, Buffer.alloc(32, 0xcd)), (e) => e.code === "ERR_JSC_PROOF");
+      assert.throws(() => m2.exports({}, Buffer.alloc(32, 0xcd)), (e) => e.code === "E0");
       const sameFn = m2.exports({}, Buffer.alloc(32, 0xab));
       assert.equal(sameFn, runFn);
       console.log("MEMZERO_PATHS_OK");
@@ -2277,11 +2413,169 @@ int main(void) {
 });
 
 // ---------------------------------------------------------------------------
-// Pending TODO Suite: Remaining Audit Findings (Phase 4: #9-#11 linker)
+// Completed regression coverage for the remaining audit findings (Phase 4: #9-#11 linker)
 // ---------------------------------------------------------------------------
 
-test.todo("[AUDIT-09 LOW] Keep numeric GetAccessorDeclaration / SetAccessorDeclaration property names unencrypted in AST encryptModuleConstants (--no-vm)");
+test("[AUDIT-09] preserves numeric getter/setter names during AST constant encryption (--no-vm)", () => {
+  const dir = makeTempDir();
+  try {
+    const src = path.join(dir, "numeric_accessors.js");
+    const out = path.join(dir, "numeric_accessors_protected.js");
+    fs.writeFileSync(
+      src,
+      `
+const state = { value: 1 };
+const label = "ACCESSOR_CONST";
+const obj = {
+  get 123() { return state.value; },
+  set 456(next) { state.value = next; }
+};
+obj[456] = 9;
+console.log(label + ":" + obj[123]);
+`,
+      "utf8"
+    );
 
-test.todo("[AUDIT-10 LOW] Support or warn on @cloak-precheck export default functions and handle object-literal super calls under ES5 lowering");
+    const build = runNode([CLI, src, "-o", out, "--no-vm", "-q"]);
+    assert.equal(build.status, 0, build.stderr + build.stdout);
 
-test.todo("[AUDIT-11b INFO] Add macOS -undefined dynamic_lookup linker fallback in native_compiler.js");
+    const result = runNode([out]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "ACCESSOR_CONST:9");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[AUDIT-10] extracts default-export prechecks and rejects unsupported object-literal super under ES5 lowering", async () => {
+  const dir = makeTempDir();
+  try {
+    const { lowerModuleToES5 } = await import(path.join(ROOT, "src", "lowerer.js"));
+    const named = lowerModuleToES5({
+      id: 0,
+      filePath: path.join(dir, "named_default.ts"),
+      relPath: "named_default.ts",
+      isJson: false,
+      resolvedDeps: {},
+      source: "/* @cloak-precheck */\nexport default function check() { return 42; }",
+    });
+    assert.ok(named.inlinePrecheckSource, "Named default @cloak-precheck function should be extracted");
+
+    const src = path.join(dir, "anonymous_default.ts");
+    const out = path.join(dir, "anonymous_default_protected.js");
+    fs.writeFileSync(
+      src,
+      `
+/* @cloak-precheck */
+export default function () {
+  return process.env.JSCLOAK_DEFAULT_PRECHECK === "open" ? 42 : 0;
+}
+console.log("DEFAULT_PRECHECK_OK");
+`,
+      "utf8"
+    );
+
+    const build = runNode([
+      CLI,
+      src,
+      "-o",
+      out,
+      "--profile", "native",
+      "--precheck-expected",
+      "42",
+      "-q",
+    ]);
+    assert.equal(build.status, 0, build.stderr + build.stdout);
+
+    const accepted = runNode([out], {
+      env: { ...process.env, JSCLOAK_DEFAULT_PRECHECK: "open" },
+    });
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(accepted.stdout.trim(), "DEFAULT_PRECHECK_OK");
+
+    const rejected = runNode([out], {
+      env: { ...process.env, JSCLOAK_DEFAULT_PRECHECK: "closed" },
+    });
+    assert.notEqual(rejected.status, 0, "Default-export precheck must reject a mismatched result");
+
+    const superSrc = path.join(dir, "object_super.js");
+    const superOut = path.join(dir, "object_super_protected.js");
+    fs.writeFileSync(
+      superSrc,
+      `
+const base = { value: 4, method() { return 5; } };
+const obj = {
+  __proto__: base,
+  get value() { return super.value + 1; },
+  method() { return super.method() + 2; }
+};
+console.log(obj.value, obj.method());
+`,
+      "utf8"
+    );
+    const unsupported = runNode([CLI, superSrc, "-o", superOut, "--no-vm", "-q"]);
+    assert.notEqual(unsupported.status, 0, "Object-literal super must not silently emit broken ES5");
+    assert.match(unsupported.stderr + unsupported.stdout, /Unsupported object-literal super access/);
+    assert.match(unsupported.stderr + unsupported.stdout, /unresolved _super reference/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[AUDIT-11b] builds macOS native addons as bundles with dynamic symbol lookup", async () => {
+  const { buildNativeLinkArgs } = await import(path.join(ROOT, "src", "native_compiler.js"));
+  const common = {
+    platform: "darwin",
+    verFile: "/tmp/exports.ver",
+    oFile: "/tmp/vm_core.o",
+    outFile: "/tmp/vm_core.node",
+  };
+
+  const primary = buildNativeLinkArgs(common);
+  assert.deepEqual(primary, [
+    "-bundle",
+    "-undefined",
+    "dynamic_lookup",
+    "-Wl,-dead_strip",
+    "/tmp/vm_core.o",
+    "-o",
+    "/tmp/vm_core.node",
+    "-lm",
+  ]);
+
+  const fallback = buildNativeLinkArgs({ ...common, fallback: true });
+  assert.ok(fallback.includes("-bundle"));
+  assert.ok(fallback.includes("-undefined"));
+  assert.ok(fallback.includes("dynamic_lookup"));
+  assert.ok(!fallback.includes("-shared"));
+  assert.ok(!fallback.some((arg) => arg.includes("version-script")));
+
+  const sanitized = buildNativeLinkArgs({ ...common, sanitize: true });
+  assert.ok(sanitized.includes("-fsanitize=address,undefined"));
+
+  const linux = buildNativeLinkArgs({
+    ...common,
+    platform: "linux",
+  });
+  assert.ok(linux.includes("-shared"));
+  assert.ok(linux.some((arg) => arg.includes("--version-script=")));
+
+  const windows = buildNativeLinkArgs({
+    ...common,
+    platform: "win32",
+    nodeLibFile: "C:/node/node.lib",
+  });
+  assert.ok(windows.includes("-shared"));
+  assert.ok(windows.includes("-Wl,--exclude-all-symbols"));
+  assert.ok(windows.includes("C:/node/node.lib"), "Windows addon link must consume node.lib");
+  assert.ok(!windows.some((arg) => arg.includes("--version-script=")));
+
+  const windowsFallback = buildNativeLinkArgs({
+    ...common,
+    platform: "win32",
+    fallback: true,
+  });
+  assert.ok(windowsFallback.includes("-shared"));
+  assert.ok(!windowsFallback.includes("-Wl,--exclude-all-symbols"));
+  assert.ok(!windowsFallback.some((arg) => arg.includes("--version-script=")));
+});
