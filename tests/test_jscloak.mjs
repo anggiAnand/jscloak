@@ -1735,6 +1735,46 @@ console.log(JSON.stringify({
       }
     }
 
+    function assertPowResults(actual, label) {
+      assert.equal(actual.length, expected.length, `${label} result count`);
+      for (let i = 0; i < expected.length; i++) {
+        if (actual[i] === expected[i]) continue;
+
+        const base = vals[Math.floor(i / vals.length)];
+        const exponent = vals[i % vals.length];
+        const actualNumber = Number(actual[i]);
+        const expectedNumber = Number(expected[i]);
+        const fractionalApproximation =
+          Number.isFinite(base) &&
+          base > 0 &&
+          Number.isFinite(exponent) &&
+          !Number.isInteger(exponent);
+
+        // ECMAScript Number::exponentiate is implementation-approximated.
+        // Keep exact checks for special values and integer powers; allow at
+        // most one ULP for finite fractional powers across engine/libm pairs.
+        if (
+          fractionalApproximation &&
+          Number.isFinite(actualNumber) &&
+          Number.isFinite(expectedNumber) &&
+          expectedNumber !== 0
+        ) {
+          const exponent2 = Math.floor(Math.log2(Math.abs(expectedNumber)));
+          const oneUlp = 2 ** (exponent2 - 52);
+          assert.ok(
+            Math.abs(actualNumber - expectedNumber) <= oneUlp,
+            `${label} fractional ** mismatch at [${base}, ${exponent}]: expected ${expectedNumber}, got ${actualNumber}`
+          );
+        } else {
+          assert.equal(
+            actual[i],
+            expected[i],
+            `${label} exact ** mismatch at [${base}, ${exponent}]`
+          );
+        }
+      }
+    }
+
     for (const hardening of ["off", "standard"]) {
       const out = path.join(dir, `pow_${hardening}.js`);
       const build = runNode([CLI, src, "--vm-hardening", hardening, "-o", out, "-q"]);
@@ -1748,7 +1788,7 @@ console.log(JSON.stringify({
         const res = runNode([out], { env: { ...process.env, ...extraEnv } });
         assert.equal(res.status, 0, `${hardening} ${tier} failed: ${res.stderr}`);
         const d = JSON.parse(res.stdout.trim());
-        assert.deepEqual(d.results, expected, `${hardening} ${tier} differential ** mismatch`);
+        assertPowResults(d.results, `${hardening} ${tier}`);
         assert.deepEqual(d.bigPos, { ok: true, val: "32" });
         assert.deepEqual(d.bigNeg, { ok: false, name: "RangeError" });
       }
