@@ -1271,16 +1271,16 @@ The next planned work is Phase 9 — hosted cross-platform CI for supported Linu
 
 ---
 
-## Phase 9 execution record — CI configured, hosted validation pending
+## Phase 9 execution record — CI remediation prepared, hosted rerun pending
 
-**Status:** IN PROGRESS. The GitHub Actions matrix is authored in `.github/workflows/ci.yml` for Ubuntu 24.04, macOS 14, and Windows 2022 on Node.js 22.x and 24.x (six jobs).
+**Status:** IN PROGRESS. The GitHub Actions matrix targets Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x (six jobs). First hosted run 52525703466 exposed runner and toolchain setup issues; corrected workflow and TypeScript compatibility changes are prepared and awaiting a rerun.
 
 - Added platform-specific native linker argument generation for Windows and Node import-library discovery via `node.lib`.
 - Expanded Node header discovery to include the running Node installation directory.
 - Updated platform-specific binary format, symbol/export inspection (including the PE export table), and staged-addon deletion expectations. Linux-only preload/ptrace checks are explicitly scoped rather than presented as cross-platform evidence.
-- CI installs TypeScript 5 explicitly for `.ts` integration fixtures and verifies the Windows `node.lib` and `objdump` prerequisites.
-- Local Linux x86_64 / Node.js 26.14.0 verification: `npm test` — 65 passed, 0 failed, 0 skipped, 0 TODO; 121.375 seconds. Full output: `reports/PHASE9_LINUX_FULL_SUITE_2026-12-29.txt`.
+- CI pins TypeScript 5.9.3 for `.ts` integration fixtures and verifies the Windows `node.lib` and `objdump` prerequisites.
+- Local Linux x86_64 / Node.js 26.14.0 verification: `npm test` — 65 passed, 0 failed, 0 skipped, 0 TODO with TypeScript 6.0.2 (121.375 seconds) and again with TypeScript 5.9.3 (126.994 seconds). Full outputs: `reports/PHASE9_LINUX_FULL_SUITE_2026-12-29.txt` (TypeScript 6.0.2) and `reports/PHASE9_LINUX_TS5_FULL_SUITE_2026-12-29.txt` (TypeScript 5.9.3).
 - The workflow YAML parses successfully. Focused addon export and linker-contract checks: 2 passed.
-- No hosted action run has occurred from this workcopy. Windows MinGW-to-`node.lib` linking and macOS native bundle/runtime behaviour therefore remain unverified.
+- First hosted run 52525703466 was unsuccessful: macOS 14 jobs cancelled before steps, Ubuntu tests failed on the TypeScript deprecation setting, and Windows prerequisite checks failed because the MSYS2 shell could not resolve Node. The corrected run is pending. Windows MinGW-to-`node.lib` linking and macOS native bundle/runtime behaviour remain unverified.
 
 **Close condition:** execute all six hosted jobs; review Windows addon build/load and macOS native runtime results; resolve or explicitly document remaining failures; then record run links and actual results in `reports/PHASE9_CROSS_PLATFORM_CI.md`. Do not close the Phase 9 tracker solely because the workflow file exists.

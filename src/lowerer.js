@@ -2,6 +2,12 @@
 
 const { getTypeScript } = require("./ts_loader");
 
+function getIgnoreDeprecationsValue(ts) {
+  const version = String(ts.versionMajorMinor || ts.version || "5.0");
+  const major = Number.parseInt(version.split(".")[0], 10);
+  return major >= 6 ? "6.0" : "5.0";
+}
+
 function detectAsyncGenerators(source, filePath) {
   const ts = getTypeScript();
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
@@ -365,7 +371,7 @@ function lowerStandalonePrecheck(source, filePath) {
       allowJs: true,
       esModuleInterop: true,
       removeComments: true,
-      ignoreDeprecations: "6.0",
+      ignoreDeprecations: getIgnoreDeprecationsValue(ts),
     },
     reportDiagnostics: true,
   });
@@ -554,7 +560,7 @@ function lowerModuleToES5(modRec, options = {}) {
       allowJs: true,
       esModuleInterop: true,
       removeComments: false,
-      ignoreDeprecations: "6.0",
+      ignoreDeprecations: getIgnoreDeprecationsValue(ts),
     },
     reportDiagnostics: true,
   });
