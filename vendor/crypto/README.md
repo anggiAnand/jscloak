@@ -1,0 +1,27 @@
+# Vendored cryptographic providers
+
+This directory contains the exact C source subset used by the Phase 4 provider adapter.
+
+## HACL Packages
+
+- Upstream: https://github.com/cryspen/hacl-packages
+- Revision: 05c3d8fb321ed65e3db3a6a8b853019e86fb40a2
+- Revision date: 2024-09-30
+- License: MIT for HACL Packages; Karamel runtime headers carry Apache-2.0 notices.
+- Source subset: Curve25519-51, HPKE Curve51/CP32/SHA256, ChaCha20, ChaCha20-Poly1305, Poly1305, HKDF, HMAC, and SHA-2. Only the 33-header transitive include closure needed by these sources and the Node-API adapter is vendored, not the upstream package's complete header catalog.
+- HPKE suite: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305.
+
+The upstream HPKE API is documented as experimental and subject to change. JSCloak isolates it behind `src/crypto/provider_napi.c`; callers use the JSCloak adapter contract, not HACL symbols. Upgrading this source requires rerunning RFC 8439/RFC 9180 vectors and reviewing API and authentication behavior.
+
+## Monocypher
+
+- Upstream: https://github.com/LoupVaillant/Monocypher
+- Revision: 00264d3760640524f3a542d5f14d514169ac4471
+- Revision date: 2026-12-21
+- License: BSD-2-Clause OR CC0-1.0; JSCloak elects BSD-2-Clause for redistribution.
+
+Only `monocypher.c` and `monocypher.h` are included. The used API is Argon2id v1.3 plus `crypto_wipe()`.
+
+## Update policy
+
+These copies are intentionally pinned and reviewed as source dependencies. They are not auto-updated. Preserve all upstream license notices. Do not infer that API experimental status or platform support has changed without a fresh upstream review.
