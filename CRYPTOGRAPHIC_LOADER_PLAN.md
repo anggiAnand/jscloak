@@ -1,13 +1,20 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Approved planning baseline; implementation not started  
+**Status:** Phases 0–1 complete; Phase 2 prototype evidence complete with a provisional provider strategy and open approval gates; implementation not started
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
 **Last updated:** 2026-12-30
 
 > This document plans an optional encrypted-payload capability for JSCloak. It does not authorize or describe a general-purpose vault manager, commercial licensing service, or remote authorization system.
+
+## Execution record — 2026-12-30
+
+- **Phase 0 — Complete.** The experimental branch was created from `origin/testing` at `b1b92a1`, pushed, and verified independently from `main` and `testing`. The CI baseline and the macOS runner-capacity limitation are recorded below.
+- **Phase 1 — Complete.** Repository, fallback, legacy CLI, compiler-eligibility, profile, and local toolchain audit is documented in [`CRYPTOGRAPHIC_LOADER_AUDIT.md`](CRYPTOGRAPHIC_LOADER_AUDIT.md). No source behavior was changed.
+- **Phase 2 — Prototype evidence complete; provider approval remains provisional.** HACL's standalone RFC 8439 AEAD vector and RFC 9180 Appendix A.2.1 HPKE tests pass in native C and freestanding WASM, including modified-AAD rejection. Monocypher upstream commit 00264d3 passes the RFC 9106 Section 5.3 vector and a 64 MiB full-digest native/WASM parity test; the PHC reference output matches. Node 26 AEAD vector checks pass. The working composition is HACL Packages for HPKE/ChaCha20-Poly1305 plus Monocypher for Argon2id. HACL's HPKE API is officially experimental and subject to change; Windows/macOS and Node 22/24 checks remain open. See [CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md](CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md).
+- **Implementation boundary:** no encrypted loader, envelope parser, key wrapping, or runtime integration has been implemented. Phase 3 has not started. The spike's generated sources and binaries remain outside the repository under the local temporary audit directory.
 
 ## 1. Executive summary
 
@@ -246,6 +253,20 @@ The Phase 2 prototype must establish, at minimum:
 10. MIT-project compatibility and acceptable transitive licensing.
 
 Do not prematurely commit to a library because its API is small. If no suitable single provider satisfies the requirements, document the smallest maintainable composition of vetted components and the reason for the split. Never invent a bespoke protocol to force all functions into one dependency.
+
+#### Phase 2 prototype outcome (provisional)
+
+The provider spike supports the following working hypothesis. These are prototype outcomes, not production dependency approvals:
+
+| Component | Prototype result | Open qualification |
+|---|---|---|
+| HACL Packages HPKE / ChaCha20-Poly1305 | Standalone RFC 8439 AEAD vector plus RFC 9180 Appendix A.2.1 setup, exact ciphertext, open, modified-AAD rejection, and modified-tag rejection pass in native C and freestanding WASM | The package is pinned at 05c3d8f (2024-09-30); its official HPKE docs mark the API experimental and subject to change; full upstream tests and Windows/macOS builds remain open |
+| Monocypher Argon2id | Tested upstream commit `00264d3` passed RFC 9106 Section 5.3 natively and in WASM; output matched PHC reference; 64 MiB full-digest parity passed natively and in WASM | Pin exact commit; validate full runtime/OS matrix and secure-zero integration |
+| Node AEAD API | Node v26.14.0 matched the RFC 8439 ChaCha20-Poly1305 ciphertext/tag, decrypted correctly, and rejected modified AAD | Node 22 and 24 must be checked in CI |
+
+The measured Argon2id candidate was 64 MiB, three passes, and four lanes. Monocypher used a 67,108,864-byte caller-owned work area in native C and 68,222,976 bytes of WASM linear memory in the full-digest test harness. Observed timings across two local executions were 0.130–0.133 s native and 0.195–0.203 s WASM. These are single-host measurements, not final KDF defaults or memory limits. See the provider spike for exact outputs, versions, commands, licensing, and limitations.
+
+**Provider decision:** retain HACL Packages plus Monocypher as the provisional prototype composition rather than creating a bespoke HPKE construction. HACL's official documentation explicitly calls the HPKE API experimental and subject to change. Do not vendor or integrate HACL Packages into Phase 4 until a support path is established or a maintained replacement is selected. The tested vectors cover Base-mode sequence zero and selected negative cases, not every HPKE mode or all RFC vectors. Node 22/24, macOS, and Windows remain untested locally.
 
 ### 5.6 Versioned envelope format
 
@@ -537,6 +558,8 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 0 — Experimental branch and baseline
 
+**Execution status:** Complete.
+
 **Tasks**
 - Confirm clean testing worktree and synchronized refs.
 - Confirm the base commit and record the CI status.
@@ -552,6 +575,8 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - CI baseline limitations are documented accurately.
 
 ### Phase 1 — Repository and compatibility audit
+
+**Execution status:** Complete as a repository audit. Node 22/24 could not be run locally and remain an explicitly recorded compatibility check. See [CRYPTOGRAPHIC_LOADER_AUDIT.md](CRYPTOGRAPHIC_LOADER_AUDIT.md).
 
 **Tasks**
 - Trace packager.js, standard templates, metadata decryption, outer zlib path, AST fallback, native loader, WASM loader, and JS VM fallback.
@@ -578,30 +603,39 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 2 — Threat model and provider-selection prototype
 
+**Execution status:** Prototype evidence complete; provider selection is provisional and Phase 2 is not fully closed until maintenance and supported-platform checks are resolved. See [`CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md`](CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md).
+
 **Tasks**
-- Finalize security objectives and explicit non-goals.
-- Prototype ChaCha20-Poly1305 in native C, WASM, and Node.js.
-- Evaluate candidate C providers for X25519, HKDF-SHA256, ChaCha20-Poly1305, HPKE, Argon2id, secure wiping, and WASM suitability.
-- Confirm full RFC 9180 HPKE conformance with test vectors.
-- Compare Monocypher's current Argon2id and primitive support with the PHC reference C implementation.
-- Evaluate HACL* API maturity, maintenance and license risks.
-- Confirm static linking and Windows/macOS/Linux compatibility without depending on Node's private OpenSSL symbols.
-- Benchmark Argon2id parameters, especially a memory-constrained profile around RFC 9106's 64 MiB recommendation.
-- Establish maximum accepted KDF parameters and WASM memory budget.
-- Verify license compatibility with JSCloak's MIT distribution.
+- [x] Finalize security objectives and explicit non-goals.
+- [x] Prototype ChaCha20-Poly1305 in native C, WASM, and Node.js (Node v26 locally).
+- [x] Evaluate candidate C providers for X25519, HKDF-SHA256, ChaCha20-Poly1305, HPKE, Argon2id, secure wiping, and WASM suitability.
+- [ ] Confirm full RFC 9180 HPKE conformance across the required vector set; the current prototype covers Appendix A.2.1 Base-mode sequence zero.
+- [x] Compare Monocypher's current Argon2id and primitive support with the PHC reference C implementation.
+- [x] Evaluate HACL* API maturity, maintenance and license risks; package maintenance remains an open gate.
+- [ ] Confirm Windows/macOS/Linux native builds and tests; static linking was confirmed on Linux only.
+- [x] Benchmark Argon2id parameters, including a 64 MiB profile around RFC 9106's memory-constrained recommendation.
+- [ ] Establish maximum accepted KDF parameters and final WASM memory budget.
+- [x] Perform a preliminary license inventory; final vendoring/license review remains required.
 
 **Deliverables**
 - Crypto provider decision record.
 - Dependency/license inventory.
 - Native/WASM proof-of-concept.
-- RFC 9180 and Argon2id vector results.
+- RFC 9180 and Argon2id vector results (current RFC 9180 evidence covers Appendix A.2.1 Base-mode sequence zero; broader suite coverage remains a release gate).
 - Argon2id performance/memory measurements.
-- Runtime support decision.
+- Provisional runtime support decision; Node 22/24 and macOS/Windows provider builds remain to be verified.
 
 **Exit criteria**
-- One maintainable provider strategy covers the required native and WASM operations, or any justified split is documented.
-- No unverified custom HPKE protocol remains.
-- All selected primitives have reproducible conformance tests.
+- [x] A provisional split strategy covers the required native and WASM operations and is documented. Final provider approval remains conditional on maintenance review.
+- [x] No unverified custom HPKE protocol is proposed; the prototype uses a standards-based HPKE API and includes an RFC vector.
+- [x] Selected prototype primitives have reproducible KATs; exhaustive RFC suite coverage remains a later release gate.
+
+**Open Phase 2 gates**
+- [ ] Resolve HACL Packages maintenance/support posture or select a maintained HPKE replacement.
+- [ ] Run the provider build/test matrix on Windows 2022 and macOS 26.
+- [ ] Run Node 22 and Node 24 tests.
+- [ ] Extend HPKE RFC 9180 coverage beyond Appendix A.2.1 Base-mode sequence zero, and add cross-provider interoperability tests.
+- [ ] Verify secure-zero behavior under optimized native builds and finalize KDF/WASM resource limits.
 
 ### Phase 3 — Envelope specification and reference parser
 
@@ -901,9 +935,9 @@ For non-locked artifacts:
 
 ## 15. Definition of done
 
-- [ ] Experimental branch is isolated from main and testing.
-- [ ] Existing cryptographic and packaging paths are fully audited.
-- [ ] Threat model and non-goals are documented.
+- [x] Experimental branch is isolated from main and testing.
+- [x] Existing cryptographic and packaging paths are fully audited.
+- [x] Threat model and non-goals are documented.
 - [ ] Crypto provider and licensing are reviewed.
 - [ ] ChaCha20-Poly1305 implementation passes test vectors.
 - [ ] Argon2id implementation works on Node 22/24 supported paths and WASM.
