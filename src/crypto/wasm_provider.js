@@ -1,5 +1,14 @@
 "use strict";
 
+const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
+const TYPED_ARRAY_GETTERS = Object.freeze({
+  tag: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, Symbol.toStringTag).get,
+  buffer: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "buffer").get,
+  byteOffset: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteOffset").get,
+  byteLength: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength").get,
+});
+const MAX_PROVIDER_BYTES = 256 * 1024 * 1024;
+
 const REQUIRED_EXPORTS = Object.freeze([
   "memory", "w_alloc", "w_reset", "w_aead_encrypt", "w_aead_decrypt",
   "w_argon2id", "w_hpke_seal", "w_hpke_open", "w_x25519_public",
@@ -23,25 +32,46 @@ function createWasmProvider(wasmBytes) {
   }
 
   function requireBuffer(value, name, exactLength) {
-    if (!(Buffer.isBuffer(value) || value instanceof Uint8Array)) {
-      throw new TypeError(name + " must be a byte buffer.");
+    let tag;
+    let backing;
+    let byteOffset;
+    let byteLength;
+    try {
+      tag = TYPED_ARRAY_GETTERS.tag.call(value);
+      backing = TYPED_ARRAY_GETTERS.buffer.call(value);
+      byteOffset = TYPED_ARRAY_GETTERS.byteOffset.call(value);
+      byteLength = TYPED_ARRAY_GETTERS.byteLength.call(value);
+    } catch {
+      throw new TypeError(name + " must be a genuine Uint8Array or Buffer view.");
     }
-    const copy = Buffer.from(value);
+    if (tag !== "Uint8Array") {
+      throw new TypeError(name + " must be a Uint8Array or Buffer.");
+    }
+    if (!Number.isSafeInteger(byteLength) || byteLength > MAX_PROVIDER_BYTES) {
+      throw new RangeError(name + " exceeds the provider input limit.");
+    }
+    let copy;
+    try {
+      // Create a normal view using the intrinsic dimensions; never consult
+      // caller-overridable .length/.byteLength properties during the copy.
+      copy = Buffer.from(backing, byteOffset, byteLength);
+      copy = Buffer.from(copy);
+    } catch {
+      throw new TypeError(name + " is detached or is not a valid byte view.");
+    }
     if (exactLength !== undefined && copy.length !== exactLength) {
       copy.fill(0);
       throw new TypeError(name + " must be exactly " + exactLength + " bytes.");
     }
-    if (copy.length > 256 * 1024 * 1024) {
-      copy.fill(0);
-      throw new RangeError(name + " exceeds the provider input limit.");
-    }
     return copy;
   }
 
-  function run(inputs, outputs, call) {
+  function run(inputs, outputLengths, call) {
     const copied = [];
     try {
       for (const item of inputs) copied.push(requireBuffer(item.value, item.name, item.length));
+      const outputs = typeof outputLengths === "function" ? outputLengths(copied) : outputLengths;
+      if (!Array.isArray(outputs)) throw new TypeError("WASM output lengths must be an array.");
       const pointers = [];
       for (const input of copied) {
         const pointer = api.w_alloc(input.length);
@@ -62,7 +92,7 @@ function createWasmProvider(wasmBytes) {
       // Resolve the current memory buffer only after all host-side allocations.
       let memoryView = new Uint8Array(api.memory.buffer);
       for (let i = 0; i < copied.length; i++) memoryView.set(copied[i], pointers[i]);
-      const status = call(pointers, outputPointers);
+      const status = call(pointers, outputPointers, copied);
       if (status !== 0) throw new Error(status === -2 ? "Authentication failed." : "WASM cryptographic operation failed.");
 
       // Argon2id may grow memory while allocating its work area.
@@ -86,28 +116,29 @@ function createWasmProvider(wasmBytes) {
         { value: nonce, name: "nonce", length: 12 },
         { value: aad, name: "AAD" },
         { value: plaintext, name: "plaintext" },
-      ], [Buffer.byteLength(plaintext) + 16], (p, o) =>
-        api.w_aead_encrypt(p[0], p[1], p[2], Buffer.byteLength(aad), p[3], Buffer.byteLength(plaintext), o[0]));
+      ], (input) => [input[3].length + 16], (p, o, input) =>
+        api.w_aead_encrypt(p[0], p[1], p[2], input[2].length, p[3], input[3].length, o[0]));
       return output;
     },
     aeadDecrypt(key, nonce, aad, ciphertextAndTag) {
-      const combinedLength = Buffer.byteLength(ciphertextAndTag);
-      if (combinedLength <= 16) throw new TypeError("AEAD ciphertext is too short.");
       const [output] = run([
         { value: key, name: "key", length: 32 },
         { value: nonce, name: "nonce", length: 12 },
         { value: aad, name: "AAD" },
         { value: ciphertextAndTag, name: "ciphertext" },
-      ], [combinedLength - 16], (p, o) =>
-        api.w_aead_decrypt(p[0], p[1], p[2], Buffer.byteLength(aad), p[3], combinedLength, o[0]));
+      ], (input) => {
+        if (input[3].length <= 16) throw new TypeError("AEAD ciphertext is too short.");
+        return [input[3].length - 16];
+      }, (p, o, input) =>
+        api.w_aead_decrypt(p[0], p[1], p[2], input[2].length, p[3], input[3].length, o[0]));
       return output;
     },
     argon2id(password, salt, memoryKiB, passes, lanes) {
       const [output] = run([
         { value: password, name: "password" },
         { value: salt, name: "salt", length: 16 },
-      ], [32], (p, o) => api.w_argon2id(
-        p[0], Buffer.byteLength(password), p[1], 16, memoryKiB, passes, lanes, o[0]
+      ], [32], (p, o, input) => api.w_argon2id(
+        p[0], input[0].length, p[1], 16, memoryKiB, passes, lanes, o[0]
       ));
       return output;
     },
@@ -118,24 +149,25 @@ function createWasmProvider(wasmBytes) {
         { value: info, name: "HPKE info" },
         { value: aad, name: "AAD" },
         { value: plaintext, name: "plaintext" },
-      ], [32, Buffer.byteLength(plaintext) + 16], (p, o) => api.w_hpke_seal(
-        p[0], p[1], p[2], Buffer.byteLength(info), p[3], Buffer.byteLength(aad),
-        p[4], Buffer.byteLength(plaintext), o[0], o[1]
+      ], (input) => [32, input[4].length + 16], (p, o, input) => api.w_hpke_seal(
+        p[0], p[1], p[2], input[2].length, p[3], input[3].length,
+        p[4], input[4].length, o[0], o[1]
       ));
       return { enc, ciphertext };
     },
     hpkeOpen(enc, recipientPrivateKey, info, aad, ciphertextAndTag) {
-      const combinedLength = Buffer.byteLength(ciphertextAndTag);
-      if (combinedLength <= 16) throw new TypeError("HPKE ciphertext is too short.");
       const [plaintext] = run([
         { value: enc, name: "encapsulated key", length: 32 },
         { value: recipientPrivateKey, name: "recipient private key", length: 32 },
         { value: info, name: "HPKE info" },
         { value: aad, name: "AAD" },
         { value: ciphertextAndTag, name: "ciphertext" },
-      ], [combinedLength - 16], (p, o) => api.w_hpke_open(
-        p[0], p[1], p[2], Buffer.byteLength(info), p[3], Buffer.byteLength(aad),
-        p[4], combinedLength, o[0]
+      ], (input) => {
+        if (input[4].length <= 16) throw new TypeError("HPKE ciphertext is too short.");
+        return [input[4].length - 16];
+      }, (p, o, input) => api.w_hpke_open(
+        p[0], p[1], p[2], input[2].length, p[3], input[3].length,
+        p[4], input[4].length, o[0]
       ));
       return plaintext;
     },

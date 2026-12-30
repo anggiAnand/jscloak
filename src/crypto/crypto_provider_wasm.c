@@ -1,3 +1,5 @@
+#include "secure_zero.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
@@ -6,7 +8,6 @@
 #include "Hacl_AEAD_Chacha20Poly1305.h"
 #include "Hacl_Curve25519_51.h"
 #include "monocypher.h"
-#include "secure_zero.h"
 
 #define JSC_MAX_DATA_BYTES (256u * 1024u * 1024u)
 #define JSC_MAX_AAD_BYTES (1024u * 1024u)
@@ -20,6 +21,20 @@
 extern unsigned char __heap_base;
 static uintptr_t jsc_heap_start;
 static uintptr_t jsc_heap_cursor;
+#define JSC_MAX_TRACKED_ALLOCS 16u
+typedef struct { uintptr_t start; uint32_t length; } JscAllocation;
+static JscAllocation jsc_allocations[JSC_MAX_TRACKED_ALLOCS];
+static uint32_t jsc_allocation_count;
+
+static int jsc_range_valid(uint32_t pointer, uint32_t length) {
+    if (pointer == 0u) return 0;
+    const uintptr_t start = (uintptr_t)pointer;
+    for (uint32_t i = 0u; i < jsc_allocation_count; i++) {
+        if (jsc_allocations[i].start == start &&
+            (uintptr_t)length <= (uintptr_t)jsc_allocations[i].length) return 1;
+    }
+    return 0;
+}
 
 static int jsc_ensure_memory(uintptr_t end) {
     uintptr_t current;
@@ -40,11 +55,14 @@ __attribute__((visibility("default"))) uint32_t w_alloc(uint32_t length) {
         jsc_heap_start = ((uintptr_t)&__heap_base + 15u) & ~(uintptr_t)15u;
         jsc_heap_cursor = jsc_heap_start;
     }
+    if (jsc_allocation_count >= JSC_MAX_TRACKED_ALLOCS) return 0u;
+    if (jsc_heap_cursor > UINTPTR_MAX - 15u) return 0u;
     start = (jsc_heap_cursor + 15u) & ~(uintptr_t)15u;
     if (length == 0u) length = 1u;
     if ((uintptr_t)length > UINTPTR_MAX - start) return 0u;
     end = start + (uintptr_t)length;
-    if (!jsc_ensure_memory(end)) return 0u;
+    if (end > UINT32_MAX || !jsc_ensure_memory(end)) return 0u;
+    jsc_allocations[jsc_allocation_count++] = (JscAllocation){ start, length };
     jsc_heap_cursor = end;
     return (uint32_t)start;
 }
@@ -54,6 +72,8 @@ __attribute__((visibility("default"))) void w_reset(void) {
         jsc_secure_zero((void *)jsc_heap_start, (size_t)(jsc_heap_cursor - jsc_heap_start));
     }
     jsc_heap_cursor = jsc_heap_start;
+    jsc_secure_zero(jsc_allocations, sizeof(jsc_allocations));
+    jsc_allocation_count = 0u;
 }
 
 __attribute__((visibility("default"))) int32_t w_aead_encrypt(
@@ -64,8 +84,10 @@ __attribute__((visibility("default"))) int32_t w_aead_encrypt(
     uint8_t *aad = (uint8_t *)(uintptr_t)aad_ptr;
     uint8_t *plain = (uint8_t *)(uintptr_t)plain_ptr;
     uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
-    if (!key || !nonce || !aad || !plain || !out || plain_len == 0u ||
-        plain_len > JSC_MAX_DATA_BYTES || aad_len > JSC_MAX_AAD_BYTES) return -1;
+    if (plain_len == 0u || plain_len > JSC_MAX_DATA_BYTES || plain_len > UINT32_MAX - 16u ||
+        aad_len > JSC_MAX_AAD_BYTES || !jsc_range_valid(key_ptr, 32u) ||
+        !jsc_range_valid(nonce_ptr, 12u) || !jsc_range_valid(aad_ptr, aad_len) ||
+        !jsc_range_valid(plain_ptr, plain_len) || !jsc_range_valid(out_ptr, plain_len + 16u)) return -1;
     Hacl_AEAD_Chacha20Poly1305_encrypt(
         out, out + plain_len, plain, plain_len, aad, aad_len, key, nonce);
     return 0;
@@ -81,8 +103,11 @@ __attribute__((visibility("default"))) int32_t w_aead_decrypt(
     uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
     uint32_t plain_len;
     uint32_t status;
-    if (!key || !nonce || !aad || !combined || !out || combined_len <= 16u ||
-        combined_len > JSC_MAX_DATA_BYTES + 16u || aad_len > JSC_MAX_AAD_BYTES) return -1;
+    if (combined_len <= 16u || combined_len > JSC_MAX_DATA_BYTES + 16u ||
+        aad_len > JSC_MAX_AAD_BYTES || !jsc_range_valid(key_ptr, 32u) ||
+        !jsc_range_valid(nonce_ptr, 12u) || !jsc_range_valid(aad_ptr, aad_len) ||
+        !jsc_range_valid(combined_ptr, combined_len) ||
+        !jsc_range_valid(out_ptr, combined_len - 16u)) return -1;
     plain_len = combined_len - 16u;
     status = Hacl_AEAD_Chacha20Poly1305_decrypt(
         out, combined, plain_len, aad, aad_len, key, nonce, combined + plain_len);
@@ -103,8 +128,9 @@ __attribute__((visibility("default"))) int32_t w_argon2id(
     size_t work_bytes;
     crypto_argon2_config config;
     crypto_argon2_inputs inputs;
-    if (!password || !salt || !out || password_len == 0u ||
-        password_len > JSC_MAX_PASSWORD_BYTES || salt_len != 16u ||
+    if (password_len == 0u || password_len > JSC_MAX_PASSWORD_BYTES || salt_len != 16u ||
+        !jsc_range_valid(password_ptr, password_len) || !jsc_range_valid(salt_ptr, 16u) ||
+        !jsc_range_valid(out_ptr, 32u) ||
         lanes == 0u || lanes > JSC_ARGON2_MAX_LANES ||
         passes == 0u || passes > JSC_ARGON2_MAX_PASSES ||
         memory_kib < 8u * lanes || memory_kib > JSC_ARGON2_MAX_MEMORY_KIB) return -1;
@@ -131,9 +157,12 @@ __attribute__((visibility("default"))) int32_t w_hpke_seal(
     uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
     uint8_t private_copy[32];
     uint32_t status;
-    if (!sk_e || !pk_r || !info || !aad || !plain || !enc || !out ||
-        info_len > JSC_MAX_INFO_BYTES || aad_len > JSC_MAX_AAD_BYTES ||
-        plain_len == 0u || plain_len > JSC_MAX_DATA_BYTES) return -1;
+    if (info_len > JSC_MAX_INFO_BYTES || aad_len > JSC_MAX_AAD_BYTES ||
+        plain_len == 0u || plain_len > JSC_MAX_DATA_BYTES || plain_len > UINT32_MAX - 16u ||
+        !jsc_range_valid(sk_e_ptr, 32u) || !jsc_range_valid(pk_r_ptr, 32u) ||
+        !jsc_range_valid(info_ptr, info_len) || !jsc_range_valid(aad_ptr, aad_len) ||
+        !jsc_range_valid(plain_ptr, plain_len) || !jsc_range_valid(enc_ptr, 32u) ||
+        !jsc_range_valid(out_ptr, plain_len + 16u)) return -1;
     for (uint32_t i = 0; i < 32u; i++) private_copy[i] = sk_e[i];
     status = Hacl_HPKE_Curve51_CP32_SHA256_sealBase(
         private_copy, pk_r, info_len, info, aad_len, aad,
@@ -154,9 +183,12 @@ __attribute__((visibility("default"))) int32_t w_hpke_open(
     uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
     uint8_t private_copy[32];
     uint32_t status;
-    if (!enc || !sk_r || !info || !aad || !combined || !out ||
-        info_len > JSC_MAX_INFO_BYTES || aad_len > JSC_MAX_AAD_BYTES ||
-        combined_len <= 16u || combined_len > JSC_MAX_DATA_BYTES + 16u) return -1;
+    if (info_len > JSC_MAX_INFO_BYTES || aad_len > JSC_MAX_AAD_BYTES ||
+        combined_len <= 16u || combined_len > JSC_MAX_DATA_BYTES + 16u ||
+        !jsc_range_valid(enc_ptr, 32u) || !jsc_range_valid(sk_r_ptr, 32u) ||
+        !jsc_range_valid(info_ptr, info_len) || !jsc_range_valid(aad_ptr, aad_len) ||
+        !jsc_range_valid(combined_ptr, combined_len) ||
+        !jsc_range_valid(out_ptr, combined_len - 16u)) return -1;
     for (uint32_t i = 0; i < 32u; i++) private_copy[i] = sk_r[i];
     status = Hacl_HPKE_Curve51_CP32_SHA256_openBase(
         enc, private_copy, info_len, info, aad_len, aad,
@@ -174,7 +206,7 @@ __attribute__((visibility("default"))) int32_t w_x25519_public(
     uint8_t *private_key = (uint8_t *)(uintptr_t)private_ptr;
     uint8_t *public_key = (uint8_t *)(uintptr_t)public_ptr;
     uint8_t private_copy[32];
-    if (!private_key || !public_key) return -1;
+    if (!jsc_range_valid(private_ptr, 32u) || !jsc_range_valid(public_ptr, 32u)) return -1;
     for (uint32_t i = 0; i < 32u; i++) private_copy[i] = private_key[i];
     Hacl_Curve25519_51_secret_to_public(public_key, private_copy);
     jsc_secure_zero(private_copy, sizeof(private_copy));
