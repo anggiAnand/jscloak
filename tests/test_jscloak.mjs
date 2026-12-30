@@ -14,6 +14,7 @@ import "./vm-conformance/phase6.test.cjs";
 import "./vm-conformance/phase7.test.cjs";
 import "./vm-conformance/phase8.test.cjs";
 import "./crypto/phase3-4.test.cjs";
+import "./crypto/phase5-loader.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -935,7 +936,7 @@ test("encrypted h_src, stripped diagnostics, and randomized .wasm import names",
   }
 });
 
-test("key-derived decryption (--key / --precheck) and anti-tamper across all tiers", () => {
+test("legacy proof-derived decryption (--legacy-key-proof / --precheck) and anti-tamper across all tiers", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "app.js");
@@ -955,16 +956,15 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
       src,
       "-o",
       outHybrid,
-      "--key",
-      "MY_SECRET_PASS_42",
-      "--key-env",
+      "--legacy-key-proof",
+      "--legacy-key-env",
       "MY_APP_KEY",
       "--precheck",
       pcFile,
       "--precheck-expected",
       "PC_MATCH_99",
       "-q",
-    ]);
+    ], { env: { JSCLOAK_BUILD_LEGACY_KEY: "MY_SECRET_PASS_42" } });
     assert.equal(bHyb.status, 0, bHyb.stderr + bHyb.stdout);
 
     const bNat = runNode([
@@ -976,16 +976,15 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
       "--vm-hardening",
       "intense",
       "--anti-debug",
-      "--key",
-      "MY_SECRET_PASS_42",
-      "--key-env",
+      "--legacy-key-proof",
+      "--legacy-key-env",
       "MY_APP_KEY",
       "--precheck",
       pcFile,
       "--precheck-expected",
       "PC_MATCH_99",
       "-q",
-    ]);
+    ], { env: { JSCLOAK_BUILD_LEGACY_KEY: "MY_SECRET_PASS_42" } });
     assert.equal(bNat.status, 0, bNat.stderr + bNat.stdout);
 
     for (const bundleFile of [outHybrid, outNative]) {
@@ -1052,7 +1051,7 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
   }
 });
 
-test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --selective + --key, deep recursion, and standalone .node init", async () => {
+test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --selective + --legacy-key-proof, deep recursion, and standalone .node init", async () => {
   const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
   const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
   const { compileNativeNodeAddon } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
@@ -1181,7 +1180,7 @@ console.log("GATE_NUM:" + runApp(21));
     const badGate = runNode([inlOut], { env: { ...process.env, GATE_VAL: "stop" } });
     assert.notEqual(badGate.status, 0, "Failing inline @cloak-precheck must abort bundle");
 
-    // 4. --selective + --key + --vm-hardening intense parity + wrong-key failure
+    // 4. --selective + --legacy-key-proof + --vm-hardening intense parity + wrong-key failure
     const selSrc = path.join(dir, "selk.js");
     const selOut = path.join(dir, "selk_out.js");
     fs.writeFileSync(
@@ -1202,21 +1201,20 @@ console.log(plainWrap(9));
       "--selective",
       "--vm-hardening",
       "intense",
-      "--key",
-      "SEL_PASS_7",
+      "--legacy-key-proof",
       "-q",
-    ]);
+    ], { env: { JSCLOAK_BUILD_LEGACY_KEY: "SEL_PASS_7" } });
     assert.equal(bSel.status, 0, bSel.stderr + bSel.stdout);
 
     for (const extra of [{}, { JSCLOAK_FORCE_WASM: "1" }]) {
       const okSel = runNode([selOut], {
-        env: { ...process.env, JSCLOAK_KEY: "SEL_PASS_7", ...extra },
+        env: { ...process.env, JSCLOAK_LEGACY_KEY: "SEL_PASS_7", ...extra },
       });
       assert.equal(okSel.status, 0, okSel.stderr);
       assert.equal(okSel.stdout.trim(), "SEL:38");
 
       const badSel = runNode([selOut], {
-        env: { ...process.env, JSCLOAK_KEY: "BAD", ...extra },
+        env: { ...process.env, JSCLOAK_LEGACY_KEY: "BAD", ...extra },
       });
       assert.notEqual(badSel.status, 0);
     }

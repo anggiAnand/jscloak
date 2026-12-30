@@ -30,6 +30,8 @@
 - Selective compilation of eligible functions into a custom bytecode VM.
 - Native Node-API execution, with an optional portable profile.
 - Configurable runtime checks and anti-debug policy.
+- Optional authenticated locked artifacts using ChaCha20-Poly1305, Argon2id, and HPKE recipient wrapping.
+- A dedicated native-only minimal loader for locked artifacts; no AST/portable fallback path is emitted.
 - Cross-platform build and test automation for supported Node.js environments.
 
 JSCloak is a build-time tool. It does not replace server-side authorization, secret management, code signing, or operating-system isolation.
@@ -112,6 +114,20 @@ node jscloak.js ./src/index.js --profile portable --output ./dist/index.portable
 
 The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](SECURITY.md).
 
+### Locked artifacts
+
+The locked-artifact path is independent of ordinary obfuscation output and currently targets the native profile only. It requires all bundled modules to compile into the native VM. Portable locked artifacts are rejected until their runtime tiers are implemented in Phase 7.
+
+    node jscloak.js ./src/index.js --key --output ./dist/index.locked.js
+
+The build generates a random 32-byte recovery key and reports it separately on standard error. Store it outside the artifact. At runtime, provide its unpadded base64url value through JSCLOAK_KEY (or a custom name selected with --key-env). Do not put the recovery key in source control, artifact text, shell history, or process arguments.
+
+Alternative credentials are selected with --password or --recipients <file.json>. Password builds read JSCLOAK_BUILD_PASSWORD; the resulting program reads JSCLOAK_PASSWORD. Recipient files contain a JSON array of 1–16 raw X25519 public keys encoded as unpadded base64url strings; the running program reads the matching private keys from JSCLOAK_PRIVATE_KEYS, also as a JSON array of base64url strings. Credential UX, interactive TTY input, and OS credential storage are not yet implemented.
+
+Locked builds reject prechecks, selective/partial VM modes, and unsupported modules rather than emitting a plaintext or AST fallback. The v1 payload is not compressed. A local machine owner can still instrument the loader and inspect decrypted material in process memory; locked mode is not a substitute for server-side secrets or authorization. The decrypted native addon is staged in a temporary file for loading: POSIX unlinks it after dlopen, while Windows cleanup is retried at process exit because the mapped file may remain locked.
+
+The meaning of --key has changed: it now enables 32-byte symmetric envelope encryption and takes no argument. The former proof-only behavior is isolated behind --legacy-key-proof for standard, non-locked artifacts and is not encryption.
+
 ## CLI reference
 
 | Option | Description |
@@ -124,8 +140,13 @@ The portable profile is a compatibility option, not an equivalent security bound
 | `--vm-hardening <level>` | Dispatcher hardening level. |
 | `--anti-debug-policy <mode>` | Anti-debug policy: `off`, `observe`, or `enforce`. |
 | `--anti-debug` | Compatibility alias for the enforcing policy. |
-| `--key <secret>` | Build-time input for local VM initialization. |
-| `--key-env <name>` | Runtime environment variable name; defaults to `JSCLOAK_KEY`. |
+| --key | Build a locked artifact with a generated 32-byte recovery key; no argument. |
+| --key-env <name> | Runtime variable for symmetric recovery key; defaults to JSCLOAK_KEY. |
+| --password | Build a password-locked artifact using JSCLOAK_BUILD_PASSWORD; runtime uses JSCLOAK_PASSWORD. |
+| --recipients <file.json> | Build for 1–16 X25519 recipients from a base64url JSON array. |
+| --legacy-key-proof | Retain the former local proof-only behavior for standard builds; not encryption. |
+| --legacy-key-env <name> | Runtime variable for the legacy proof; defaults to JSCLOAK_LEGACY_KEY. |
+| --legacy-key-build-env <name> | Build-time variable for the legacy proof; defaults to JSCLOAK_BUILD_LEGACY_KEY. |
 | `--precheck <file.js>` | Load a pre-initialization JavaScript check. |
 | `--precheck-expected <value>` | Expected precheck result. |
 | `--no-compile` | Skip native compilation where the selected profile permits it. |
@@ -157,7 +178,7 @@ Install the optional TypeScript peer dependency first when running TypeScript in
 
 When changing compiler or runtime code, add focused regression coverage and run the complete suite. Report platform-specific skips and toolchain limitations accurately.
 
-The hosted CI matrix was last fully validated by [run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620): Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x (all six jobs passed).
+Phase 5's requested qualification matrix is Ubuntu 24.04 and Windows 2022 on Node.js 22.x and 24.x. macOS is deliberately excluded from this Phase 5 run; its compatibility is not inferred from these results.
 
 ## Project layout
 

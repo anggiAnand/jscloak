@@ -25,6 +25,24 @@ The portable profile is intended for compatibility across environments. Its laun
 
 The former `--native-only` flag has been removed because native is now the default. Use `--profile portable` to opt into portable tiers. The `--no-compile` and `--no-wasm` options apply only where the selected profile permits those tiers to be omitted.
 
+### Locked-artifact profile
+
+The --key, --password, and --recipients <file.json> options select a separate Minimal Cryptographic Loader packaging path. In Phase 5 this path requires the native profile and rejects portable builds, prechecks, selective/partial VM compilation, and modules that do not receive a complete native VM entry. It never falls through to the standard self-decrypting launcher or a JavaScript/WASM fallback.
+
+The native VM addon and its module-entry manifest are serialized into a single payload and encrypted with the Phase 3/4 v1 envelope. The loader embeds the native cryptographic provider and the envelope/opening implementation. It opens and authenticates the complete payload before writing/loading the protected VM addon with process.dlopen, and only then calls its initialization function. The v1 payload is uncompressed. The loader does not include the standard outer metadata cipher, zlib path, AST source fallback, or a plaintext alternative.
+
+Credential sources are deliberately environment-based until Phase 8 adds interactive TTY handling and optional OS credential storage:
+
+| Mode | Build-time input | Runtime input |
+|---|---|---|
+| Symmetric key | --key; a random 32-byte recovery key is generated and returned separately | JSCLOAK_KEY by default; custom name via --key-env; unpadded base64url |
+| Password | --password with JSCLOAK_BUILD_PASSWORD | JSCLOAK_PASSWORD as UTF-8 |
+| Recipients | --recipients with a JSON file containing 1–16 unpadded-base64url X25519 public keys | JSCLOAK_PRIVATE_KEYS as a JSON array of unpadded-base64url private keys |
+
+The previous --key <secret> meaning was a local VM-initialization proof input, not encryption. It is now explicitly named --legacy-key-proof for standard, non-locked artifacts only. Its build input defaults to JSCLOAK_BUILD_LEGACY_KEY and runtime input defaults to JSCLOAK_LEGACY_KEY. It must not be described as a cryptographic vault.
+
+The embedded crypto provider is loaded before the envelope can be opened because it performs the opening operation; it is not the protected application VM addon. The target VM addon is not loaded or initialized until after AEAD verification. After successful authentication, plaintext exists in process memory and is available to the process owner or instrumentation. This design raises the cost of static artifact inspection but does not resist a machine owner who can inspect or modify the running process. The cleartext provider binary and loader are also part of the distributed artifact and are not themselves a trust anchor. On POSIX, the temporary protected VM addon file is unlinked after dlopen; on Windows, where the mapped .node file may remain locked, cleanup is retried at process exit on a best-effort basis. The decrypted native image can therefore remain as a temporary file during a Windows process lifetime and must not be treated as secure-at-rest storage.
+
 ### Portable fallback warning
 
 Portable builds warn that the JavaScript VM representation can be extracted from the generated artifact. If execution enters that fallback, the launcher also emits a runtime notice. `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` suppresses the notice only; it does not remove the fallback or change its security properties.
@@ -40,12 +58,12 @@ The launcher and VM backends use custom transformations to make static inspectio
 
 These mechanisms should be described as reversible obfuscation and integrity checks, not as independent cryptographic confidentiality or authenticated encryption.
 
-### Key and precheck inputs
+### Legacy proof and precheck inputs
 
-- `--key` is a build-time input. Command-line arguments may be exposed through process inspection, shell history, CI logs, or build tooling.
-- `--key-env` selects the runtime environment variable (default `JSCLOAK_KEY`). The value is read by the client process and is therefore available to code or instrumentation in that process.
+- --legacy-key-proof retains the former local VM-initialization proof mechanism for standard artifacts only. Its build value is read from JSCLOAK_BUILD_LEGACY_KEY by default, and its runtime value from JSCLOAK_LEGACY_KEY.
+- The legacy proof and key derivation use custom SHA-256 constructions, not a password KDF, HMAC, or digital signature. This is not encryption and must not be used to protect low-entropy passwords or distributed secrets.
 - A precheck runs locally. Its implementation and result are not a remote attestation mechanism; an analyst who controls the process can inspect or alter the check.
-- The proof and key derivation use SHA-256 constructions, not a standardized password KDF, HMAC, or digital signature. Do not treat low-entropy human passwords as protected secrets.
+- Locked artifacts do not support prechecks. Their authentication is provided by the v1 AEAD envelope, which is separate from the old proof mechanism.
 
 The generated C SHA-256 implementation was compared with Node.js crypto over 21 deterministic vectors, including padding boundaries and the master-key input length. All tested vectors matched. This validates those vectors only; it does not certify the custom transformations around the hash.
 
@@ -85,9 +103,9 @@ The lifecycle tests cover selected recursion, re-entry, cleanup, and concurrent 
 
 ## 7. Cross-platform validation
 
-The complete hosted matrix passed in [run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620) on commit `28f26cd`: Ubuntu 24.04, macOS 26, and Windows 2022 each passed on Node.js 22.x and 24.x (six of six jobs). The previously unexecuted macOS 26 / Node.js 22 job completed successfully in this run.
+The pre-Phase-5 baseline had a six-job matrix covering Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x. The Phase 5 CI workflow is narrowed to Ubuntu 24.04 and Windows 2022 on Node.js 22.x and 24.x at the user's request; macOS is not tested by that run.
 
-This validates execution of the complete build/test suite on the stated CI matrix and revision; it is not a guarantee for every operating-system release, toolchain, or runtime configuration. Some platform-specific integration fixtures remain intentionally scoped: for example, the positive anti-debug signal tests use Linux `LD_PRELOAD`. Future changes require their own hosted evidence before inheriting this validation claim.
+CI success validates only the exact workflow revision, runner images, toolchains, and Node versions recorded in the linked run. It is not a guarantee for every operating-system release or runtime configuration. Some platform-specific fixtures remain intentionally scoped; for example, positive anti-debug signal tests use Linux LD_PRELOAD.
 
 ## 8. Implementation and verification references
 

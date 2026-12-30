@@ -103,15 +103,19 @@ function buildBundle(dir, name, options = {}) {
       "utf8"
     );
     args.push(
-      "--key", KEY,
-      "--key-env", KEY_ENV,
+      "--legacy-key-proof",
+      "--legacy-key-env", KEY_ENV,
       "--precheck", precheck,
       "--precheck-expected", GATE
     );
   }
   args.push("-q");
 
-  const result = runNode(args, { cwd: dir, timeout: 120000 });
+  const result = runNode(args, {
+    cwd: dir,
+    timeout: 120000,
+    env: options.keyed ? { JSCLOAK_BUILD_LEGACY_KEY: KEY } : {},
+  });
   assert.equal(result.status, 0, name + " build failed:\n" + result.stderr + "\n" + result.stdout);
   assert.ok(fs.existsSync(output), name + " output was not created");
   return { name, input, output, source: fs.readFileSync(output, "utf8"), bytes: fs.statSync(output).size };

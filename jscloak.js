@@ -31,8 +31,62 @@ const {
   buildExternalProof,
   buildBundleStub,
 } = require("./src/packager");
+const { serializeLockedPayload } = require("./src/crypto/locked_payload");
+const { sealPayload } = require("./src/crypto/crypto");
+const { loadNativeProvider } = require("./src/crypto/native_provider");
+const { buildCryptoProvider, OUTPUT: CRYPTO_PROVIDER_OUTPUT } = require("./scripts/build-crypto-provider");
 
 const VERSION = "1.0.0";
+
+function decodeKeyMaterial(value, label) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    throw new Error(label + " must be unpadded base64url.");
+  }
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.length !== 32 || decoded.toString("base64url") !== value) {
+    decoded.fill(0);
+    throw new Error(label + " must encode exactly 32 bytes.");
+  }
+  return decoded;
+}
+
+function readRecipientPublicKeys(input, filename) {
+  if (input !== null && input !== undefined) {
+    if (!Array.isArray(input)) throw new Error("recipientPublicKeys must be an array of byte buffers.");
+    return input.map((key, index) => {
+      if (!Buffer.isBuffer(key) && !(key instanceof Uint8Array)) {
+        throw new Error("Recipient public key " + index + " must be a byte buffer.");
+      }
+      const value = Buffer.from(key);
+      if (value.length !== 32) {
+        value.fill(0);
+        throw new Error("Recipient public key " + index + " must be exactly 32 bytes.");
+      }
+      return value;
+    });
+  }
+  if (!filename) throw new Error("--recipients requires a JSON file of public keys.");
+  const absolute = path.resolve(filename);
+  const stat = fs.statSync(absolute);
+  if (!stat.isFile() || stat.size < 2 || stat.size > 64 * 1024) {
+    throw new Error("Recipient public-key file must be a regular file no larger than 64 KiB.");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(absolute, "utf8"));
+  } catch {
+    throw new Error("Recipient public-key file must contain a JSON array.");
+  }
+  if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 16) {
+    throw new Error("Recipient public-key file must contain between 1 and 16 base64url keys.");
+  }
+  return parsed.map((item, index) => decodeKeyMaterial(item, "Recipient public key " + index));
+}
+
+function ensureCryptoProvider() {
+  if (!fs.existsSync(CRYPTO_PROVIDER_OUTPUT)) buildCryptoProvider();
+  return loadNativeProvider();
+}
 
 function protectProject(entryFile, outputFile, options = {}) {
   const {
@@ -50,8 +104,17 @@ function protectProject(entryFile, outputFile, options = {}) {
     vmHardening = "standard",
     antiDebug = false,
     antiDebugPolicy = null,
-    keySecret = null,
+    legacyKeySecret = null,
+    legacyKeyProof = false,
+    legacyKeyBuildEnv = "JSCLOAK_BUILD_LEGACY_KEY",
+    legacyKeyEnv = "JSCLOAK_LEGACY_KEY",
+    lockedMode = null,
     keyEnv = "JSCLOAK_KEY",
+    recoveryKey = null,
+    password = null,
+    recipientPublicKeys = null,
+    recipientsFile = null,
+    onRecoveryKey = null,
     precheckFile = null,
     precheckExpected = null,
     enableRename = true,
@@ -70,6 +133,43 @@ function protectProject(entryFile, outputFile, options = {}) {
   }
   const nativeOnly = normalizedProfile === "native" && useVm;
   const effectiveProfile = useVm ? normalizedProfile : "ast";
+  const normalizedLockedMode = lockedMode === null || lockedMode === undefined
+    ? null
+    : String(lockedMode).toLowerCase();
+  if (normalizedLockedMode !== null &&
+      !["key", "password", "recipients"].includes(normalizedLockedMode)) {
+    throw new Error("Invalid locked mode. Expected key, password, or recipients.");
+  }
+  const lockedBuild = normalizedLockedMode !== null;
+  if (lockedBuild && effectiveProfile !== "native") {
+    throw new Error(
+      "Phase 5 locked artifacts currently require --profile native. " +
+      "Portable locked runtime tiers are deferred to Phase 7; no fallback artifact was emitted."
+    );
+  }
+  if (lockedBuild && (!useVm || !compileNative)) {
+    throw new Error("Locked artifacts require VM compilation and the native runtime.");
+  }
+  if (lockedBuild && legacyKeyProof) {
+    throw new Error("The legacy key-proof mechanism cannot be combined with locked encryption.");
+  }
+  if (lockedBuild && (keyEnv === null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv))) {
+    throw new Error("The symmetric-key environment variable name is invalid.");
+  }
+  if (lockedBuild && (precheckFile || precheckExpected !== null && precheckExpected !== undefined ||
+      selective || skipVm.length > 0)) {
+    throw new Error(
+      "Locked builds do not accept prechecks, selective VM compilation, or --skip-vm; " +
+      "use a complete native VM build without executable launcher-side code."
+    );
+  }
+  let effectiveLegacyKeySecret = legacyKeySecret;
+  if (legacyKeyProof && (effectiveLegacyKeySecret === null || effectiveLegacyKeySecret === undefined)) {
+    effectiveLegacyKeySecret = process.env[legacyKeyBuildEnv];
+    if (effectiveLegacyKeySecret === undefined) {
+      throw new Error("Set " + legacyKeyBuildEnv + " for the legacy non-encryption proof.");
+    }
+  }
   const resolvedAntiDebugPolicy = normalizeAntiDebugPolicy(antiDebugPolicy, Boolean(antiDebug));
 
   if (resolvedAntiDebugPolicy !== "off" && !useVm) {
@@ -226,8 +326,8 @@ function protectProject(entryFile, outputFile, options = {}) {
   }
 
   // Pre-build bundle metadata and a local runtime-consistency token
-  const hasKeyCheck = keySecret !== null && keySecret !== undefined;
-  const effectiveKeyEnv = hasKeyCheck ? (keyEnv || "JSCLOAK_KEY") : null;
+  const hasKeyCheck = effectiveLegacyKeySecret !== null && effectiveLegacyKeySecret !== undefined;
+  const effectiveKeyEnv = hasKeyCheck ? (legacyKeyEnv || "JSCLOAK_LEGACY_KEY") : null;
   const expectedTarget = compileNative && vmResult.numFunctions > 0
     ? [process.platform, process.arch]
     : null;
@@ -243,7 +343,7 @@ function protectProject(entryFile, outputFile, options = {}) {
   });
   const proofBundle = buildExternalProof({
     metaDigest: bundleMeta.metaDigest,
-    keySecret: hasKeyCheck ? keySecret : null,
+    keySecret: hasKeyCheck ? effectiveLegacyKeySecret : null,
     precheckExpected: precheckLowered ? precheckExpected : null,
   });
 
@@ -255,7 +355,7 @@ function protectProject(entryFile, outputFile, options = {}) {
         compiler,
         vmHardening: hardeningLevel,
         antiDebugPolicy: resolvedAntiDebugPolicy,
-        externalProof: proofBundle.externalProof,
+        externalProof: lockedBuild ? null : proofBundle.externalProof,
       });
       if (!quiet) {
         const kb = (nativeResult.nodeBytes.length / 1024).toFixed(1);
@@ -307,36 +407,157 @@ function protectProject(entryFile, outputFile, options = {}) {
     }
   }
 
-  // Pass 6: Package single runnable .js bundle
-  const stub = buildBundleStub({
-    entryId: lowered.entryId,
-    modules: processedModules,
-    vmResult,
-    nativeResult,
-    wasmResult,
-    rng,
-    factory,
-    profile: effectiveProfile,
-    bundleMeta,
-    proofBundle,
-    precheckLowered,
-    keyEnv: effectiveKeyEnv,
-    enableRename,
-    enableConstEnc,
-    enableFlatten,
-    debugTelemetry,
-    antiDebugPolicy: resolvedAntiDebugPolicy,
-  });
+  // Pass 6: choose exactly one packaging path. Locked builds package only the
+  // native VM addon inside the authenticated envelope and use the minimal loader.
+  let stub;
+  let generatedRecoveryKey = null;
+  if (lockedBuild) {
+    if (precheckLowered) {
+      throw new Error("Locked builds cannot include an inline precheck or launcher-side JavaScript.");
+    }
+    const nonVm = processedModules.filter((m) => m.vmEntryFnId === null || m.vmEntryFnId === undefined);
+    if (nonVm.length > 0 || !nativeResult || !nativeResult.nodeBytes) {
+      throw new Error(
+        "Locked builds require every bundled module to be fully represented in the native VM; " +
+        "uncompiled module(s): " + nonVm.map((m) => m.relPath).join(", ")
+      );
+    }
+
+    const provider = ensureCryptoProvider();
+    const providerBytes = fs.readFileSync(CRYPTO_PROVIDER_OUTPUT);
+    let payload = null;
+    let credentials = null;
+    let sealedEnvelope = null;
+    let lockedPackageComplete = false;
+    try {
+      payload = serializeLockedPayload({
+        entryId: lowered.entryId,
+        modules: processedModules,
+        target: { platform: nativeResult.platform, arch: nativeResult.arch },
+        nativeBytes: nativeResult.nodeBytes,
+      });
+
+      if (normalizedLockedMode === "key") {
+        let keyBytes;
+        if (recoveryKey !== null && recoveryKey !== undefined) {
+          if (!Buffer.isBuffer(recoveryKey) && !(recoveryKey instanceof Uint8Array)) {
+            throw new Error("recoveryKey must be a 32-byte Buffer or Uint8Array.");
+          }
+          keyBytes = Buffer.from(recoveryKey);
+          if (keyBytes.length !== 32) {
+            keyBytes.fill(0);
+            throw new Error("recoveryKey must be exactly 32 bytes.");
+          }
+        } else {
+          keyBytes = crypto.randomBytes(32);
+          generatedRecoveryKey = Buffer.from(keyBytes);
+        }
+        credentials = { mode: "key", key: keyBytes };
+      } else if (normalizedLockedMode === "password") {
+        const passwordValue = password !== null && password !== undefined
+          ? password
+          : process.env.JSCLOAK_BUILD_PASSWORD;
+        if (passwordValue === undefined) {
+          throw new Error(
+            "Set JSCLOAK_BUILD_PASSWORD or provide the password option when building with --password. " +
+            "Literal command-line passwords are not accepted."
+          );
+        }
+        const ownedPassword = Buffer.isBuffer(passwordValue) || passwordValue instanceof Uint8Array
+          ? Buffer.from(passwordValue)
+          : passwordValue;
+        credentials = { mode: "password", password: ownedPassword };
+      } else {
+        const publicKeys = readRecipientPublicKeys(recipientPublicKeys, recipientsFile);
+        credentials = { mode: "recipients", publicKeys };
+      }
+
+      sealedEnvelope = sealPayload(payload, credentials, provider);
+      stub = buildBundleStub({
+        locked: {
+          sealedEnvelope,
+          cryptoProviderBytes: providerBytes,
+          keyEnv,
+          target: { platform: nativeResult.platform, arch: nativeResult.arch },
+        },
+      });
+      lockedPackageComplete = true;
+    } finally {
+      if (sealedEnvelope) provider.wipe(sealedEnvelope);
+      if (credentials) {
+        if (Buffer.isBuffer(credentials.key)) provider.wipe(credentials.key);
+        if (Buffer.isBuffer(credentials.password)) provider.wipe(credentials.password);
+        if (Array.isArray(credentials.publicKeys)) {
+          for (const publicKey of credentials.publicKeys) {
+            if (Buffer.isBuffer(publicKey)) provider.wipe(publicKey);
+          }
+        }
+      }
+      if (payload) provider.wipe(payload);
+      provider.wipe(providerBytes);
+      if (nativeResult && Buffer.isBuffer(nativeResult.nodeBytes)) {
+        provider.wipe(nativeResult.nodeBytes);
+      }
+      if (vmResult && Buffer.isBuffer(vmResult.vmImage)) {
+        provider.wipe(vmResult.vmImage);
+      }
+      if (!lockedPackageComplete && generatedRecoveryKey) {
+        generatedRecoveryKey.fill(0);
+        generatedRecoveryKey = null;
+      }
+    }
+  } else {
+    stub = buildBundleStub({
+      entryId: lowered.entryId,
+      modules: processedModules,
+      vmResult,
+      nativeResult,
+      wasmResult,
+      rng,
+      factory,
+      profile: effectiveProfile,
+      bundleMeta,
+      proofBundle,
+      precheckLowered,
+      keyEnv: effectiveKeyEnv,
+      enableRename,
+      enableConstEnc,
+      enableFlatten,
+      debugTelemetry,
+      antiDebugPolicy: resolvedAntiDebugPolicy,
+    });
+  }
 
   const outPath = path.resolve(outputFile);
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, stub, { encoding: "utf8", mode: 0o755 });
+  try {
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, stub, { encoding: "utf8", mode: 0o755 });
 
-  if (!quiet) {
-    const outKb = (Buffer.byteLength(stub, "utf8") / 1024).toFixed(1);
-    console.log(`[+] Wrote protected bundle: ${outPath} (${outKb} KB)`);
+    if (generatedRecoveryKey) {
+      const sink = typeof onRecoveryKey === "function"
+        ? onRecoveryKey
+        : (key) => {
+            try {
+              process.stderr.write(
+                "[jscloak] Recovery key (base64url; keep it separate from the artifact): " +
+                key.toString("base64url") + "\n" +
+                "[jscloak] Set " + keyEnv + " to this value when running the protected artifact.\n"
+              );
+            } finally {
+              key.fill(0);
+            }
+          };
+      sink(Buffer.from(generatedRecoveryKey));
+    }
+
+    if (!quiet) {
+      const outKb = (Buffer.byteLength(stub, "utf8") / 1024).toFixed(1);
+      console.log("[+] Wrote protected bundle: " + outPath + " (" + outKb + " KB)");
+    }
+    return outPath;
+  } finally {
+    if (generatedRecoveryKey) generatedRecoveryKey.fill(0);
   }
-  return outPath;
 }
 
 function printHelp() {
@@ -354,8 +575,13 @@ Options:
   --profile <name>            Build profile: native (default) or portable
   --anti-debug                Compatibility alias for --anti-debug-policy enforce (native profile only)
   --anti-debug-policy <mode>  Anti-debug policy: off (default), observe, or enforce
-  --key <secret>              Require a runtime env value for local VM initialization (raw value not bundled)
-  --key-env <var>             Env var name for --key at runtime (default: JSCLOAK_KEY)
+  --key                       Encrypt the VM payload; generate a 32-byte recovery key
+  --key-env <var>             Runtime env var for --key (default: JSCLOAK_KEY)
+  --password                  Encrypt with Argon2id; build input via JSCLOAK_BUILD_PASSWORD
+  --recipients <file.json>    Encrypt for 1–16 X25519 public keys (base64url JSON array)
+  --legacy-key-proof          Legacy non-encryption proof for standard artifacts only
+  --legacy-key-env <var>      Runtime env var for legacy proof (default: JSCLOAK_LEGACY_KEY)
+  --legacy-key-build-env <var> Build env var for legacy proof (default: JSCLOAK_BUILD_LEGACY_KEY)
   --precheck <file.js>        Pre-init JS check whose result is checked during local VM initialization
   --precheck-expected <val>   Expected return value for --precheck / @cloak-precheck
   --no-compile                Skip native .node compilation (portable profile only)
@@ -401,8 +627,16 @@ function parseArgs(argv) {
     antiDebug: false,
     antiDebugPolicy: null,
     antiDebugPolicySpecified: false,
-    keySecret: null,
+    legacyKeySecret: null,
+    legacyKeyProof: false,
+    legacyKeyBuildEnv: "JSCLOAK_BUILD_LEGACY_KEY",
+    legacyKeyEnv: "JSCLOAK_LEGACY_KEY",
+    lockedMode: null,
     keyEnv: "JSCLOAK_KEY",
+    recoveryKey: null,
+    password: null,
+    recipientPublicKeys: null,
+    recipientsFile: null,
     precheckFile: null,
     precheckExpected: null,
     enableRename: true,
@@ -436,8 +670,16 @@ function parseArgs(argv) {
       opts.antiDebugPolicy = nextVal();
       opts.antiDebugPolicySpecified = true;
     }
-    else if (a === "--key") opts.keySecret = nextVal();
+    else if (a === "--key" || a === "--password" || a === "--recipients") {
+      const mode = a === "--key" ? "key" : a === "--password" ? "password" : "recipients";
+      if (opts.lockedMode !== null) throw new Error("Choose only one of --key, --password, or --recipients.");
+      opts.lockedMode = mode;
+      if (mode === "recipients") opts.recipientsFile = nextVal();
+    }
     else if (a === "--key-env") opts.keyEnv = nextVal();
+    else if (a === "--legacy-key-proof") opts.legacyKeyProof = true;
+    else if (a === "--legacy-key-env") opts.legacyKeyEnv = nextVal();
+    else if (a === "--legacy-key-build-env") opts.legacyKeyBuildEnv = nextVal();
     else if (a === "--precheck") opts.precheckFile = nextVal();
     else if (a === "--precheck-expected") opts.precheckExpected = nextVal();
     else if (a === "--native-only") throw new Error("--native-only has been removed because native is now the default; use --profile portable to include fallback tiers");
@@ -464,6 +706,12 @@ function parseArgs(argv) {
   }
   if (opts.antiDebug && opts.antiDebugPolicySpecified) {
     throw new Error("Use either --anti-debug or --anti-debug-policy, not both.");
+  }
+  if (opts.keyEnv !== "JSCLOAK_KEY" && opts.lockedMode !== "key") {
+    throw new Error("--key-env is only valid with --key.");
+  }
+  if (opts.legacyKeyProof && opts.lockedMode !== null) {
+    throw new Error("--legacy-key-proof cannot be combined with locked encryption.");
   }
   if (opts.antiDebugPolicySpecified) {
     opts.antiDebugPolicy = normalizeAntiDebugPolicy(opts.antiDebugPolicy);
