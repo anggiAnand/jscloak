@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.include_macos || 'standard' }}
+  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}-${{ inputs.include_macos || 'standard' }}
   cancel-in-progress: true
 
 jobs:
@@ -153,14 +153,19 @@ jobs:
       - name: Install TypeScript peer dependency for integration fixtures
         run: npm install --no-save --no-package-lock typescript@5.9.3
 
+      - name: Install the matching LLVM 20 WebAssembly linker
+        run: brew install lld@20
+
       - name: Add the pinned LLVM 20 toolchain to PATH
         shell: bash
         run: |
           llvm_bin="$(brew --prefix llvm@20)/bin"
+          lld_bin="$(brew --prefix lld@20)/bin"
           test -x "$llvm_bin/clang"
-          test -x "$llvm_bin/wasm-ld"
+          test -x "$lld_bin/wasm-ld"
           echo "$llvm_bin" >> "$GITHUB_PATH"
-          echo "Using LLVM from $llvm_bin"
+          echo "$lld_bin" >> "$GITHUB_PATH"
+          echo "Using LLVM from $llvm_bin and LLD from $lld_bin"
 
       - name: Verify native build prerequisites (macOS)
         shell: bash
