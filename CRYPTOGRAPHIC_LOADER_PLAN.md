@@ -737,7 +737,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 **Current scope and limitations:** Locked artifacts currently require the native profile and an all-native VM module representation. The loader embeds the native crypto provider in cleartext because it must run to open the envelope; that provider is not the application VM addon. The decrypted application .node is staged in a temporary file for `process.dlopen`; POSIX unlinks it after load, while Windows retries cleanup at process exit on a best-effort basis. Plaintext is available in process memory after authentication. The loader uses environment-based credentials only; TTY prompts and OS credential storage remain Phase 8. v1 has no compression. Portable runtime integration and Node 22/24 cross-platform qualification remain Phase 7 / hosted CI work.
 ### Phase 6 — Strict locked-build compiler integration
 
-**Execution status: Implemented; focused and full local test suites passed. Hosted Phase 6 CI pending.**
+**Execution status: Implemented; focused/full local tests and hosted Ubuntu/Windows CI passed.**
 
 **Completed tasks**
 - [x] Added a compiler-level strict whole-module mode used exclusively by locked builds.
@@ -756,7 +756,8 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 **Focused verification**
 - node --test tests/crypto/phase5-loader.test.cjs tests/crypto/phase6-eligibility.test.cjs — 7 passed, 0 failed, 0 skipped.
-- npm test — 90 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0. Hosted Ubuntu/Windows qualification is pending.
+- npm test — 90 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0.
+- Hosted run `52770916268` on commit `2d0114c`: Ubuntu 24.04 and Windows 2022, Node 22.x and 24.x — 4/4 jobs passed.
 
 **Exit criteria**
 - [x] A successful locked build has no executable AST/source payload outside the encrypted VM image.
@@ -765,28 +766,47 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 7 — Runtime integration
 
-**Tasks**
-- Extend native C crypto/loader qualification beyond the Phase 5 implementation.
-- Implement or audit platform-aware secure_zero() and optimized-build tests.
-- Compile the same approved C crypto sources for WASM.
-- Define and audit WASM imports/exports and memory caps.
-- Implement the Node-only JS VM unlock path without homegrown cryptography.
-- Resolve Argon2id/HPKE behavior for Node 22 and 24; if the selected C implementation requires a small crypto-only WASM helper for the JS VM tier, package and test it independently of the WASM VM tier.
-- Define portable behavior when --no-wasm is requested.
-- Ensure profile rules prevent native builds from shipping WASM/JS VM fallback.
-- Ensure all runtime tiers authenticate before VM initialization and follow the same error contract.
+**Execution status: Implemented locally; full suite and focused Phase 7 suite passed. Hosted Ubuntu/Windows Node 22/24 qualification pending.**
+
+**Completed tasks**
+- [x] Added platform-aware `jsc_secure_zero()` for native provider temporary buffers: `SecureZeroMemory` on Windows, `explicit_bzero` on supported libc/SDK families, `memset_s` where available, and a volatile-store fallback.
+- [x] Added an optimized `-O3` native regression proving the zeroing operation remains observable after optimization.
+- [x] Compiled the same pinned HACL and Monocypher cryptographic C source subset into a freestanding WASM crypto helper; no host/WASI imports are required.
+- [x] Defined a narrow WASM export surface for allocation/reset, ChaCha20-Poly1305, Argon2id, HPKE, and X25519 public-key derivation.
+- [x] Capped helper linear memory at 512 MiB, began at 2 MiB, bounded individual input/KDF policy, and zeroed the arena after each provider call.
+- [x] Added native-versus-WASM parity coverage for RFC 8439 AEAD, RFC 9180 HPKE, Argon2id reference behavior, and X25519; invalid AEAD tags are rejected.
+- [x] Added portable locked v2 payload framing for optional native and WASM VM runtimes plus a required JavaScript VM image; preserved v1 native parsing/serialization.
+- [x] Added a Node-only portable minimal loader that authenticates/decrypts once before parsing or initializing any application VM tier.
+- [x] Implemented tier selection: native → WASM → JavaScript; `JSCLOAK_FORCE_WASM=1` bypasses native and `JSCLOAK_FALLBACK=1` selects JS directly.
+- [x] Kept application execution errors outside tier-selection catches; wrong credentials/tampered ciphertext fail before runtime fallback.
+- [x] Implemented portable `--no-wasm`: it removes only the application WASM VM tier; the crypto-only WASM helper remains for Argon2id/HPKE and envelope opening.
+- [x] Kept native profile locked artifacts on the v1 native-only path; it does not package WASM VM or JavaScript VM fallbacks.
+- [x] Added end-to-end tests for all three portable VM tiers, no-WASM mode, password unlock, recipient HPKE unlock, and authentication failure.
+- [x] Added Linux and Windows hosted CI steps to build the freestanding helper before running the complete suite.
 
 **Deliverables**
-- Broader native loader qualification and hardening.
-- WASM loader integration.
-- Node.js VM fallback integration.
-- Cross-runtime fixtures and test harness.
+- Platform-aware secure-zero helper and optimized-build test.
+- Freestanding WASM cryptographic provider with audited import/export and memory policy.
+- Portable locked v2 loader and runtime selection.
+- Cross-provider crypto vectors and all-tier execution fixtures.
+
+**Focused verification**
+- `npm test` — 97 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0.
+- `node --test tests/crypto/phase7-runtime-integration.test.cjs` — 7 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0, including the final WASM-only selection and single-execution exception assertions.
+- End-to-end local runs completed through native, WASM, and JavaScript VM tiers; password and HPKE recipient unlock passed; `--no-wasm` still unlocked and executed through JS; wrong-key failure did not enter fallback.
+- Hosted Ubuntu/Windows Node 22.x/24.x qualification is pending.
+
+**Important boundaries**
+- The crypto-only WASM helper is visible in the portable launcher because it must run before decryption. It contains no embedded user key; it is not an isolation boundary.
+- The JavaScript VM tier is always part of portable locked payloads, encrypted at rest but visible in process memory after unlock. Portable mode is a compatibility/security trade-off, not equivalent to native.
+- Node.js is the only supported runtime for locked artifacts. No browser runtime is claimed.
 
 **Exit criteria**
-- Supported runtimes decrypt the same artifact.
-- Node 22 and Node 24 work within the declared feature matrix.
-- No runtime fallback bypasses a cryptographic failure.
-- No browser support is implied or accidentally tested as a product guarantee.
+- [x] Native, WASM, and JS tiers decrypt and execute the same portable artifact on the current local host.
+- [ ] Node 22.x and Node 24.x hosted Ubuntu/Windows matrix passes for Phase 7.
+- [x] Authentication failures never enter runtime tier selection.
+- [x] The native profile has no packaged WASM VM or JavaScript VM fallback.
+- [x] WASM crypto helper has zero imports and a 512 MiB allocator ceiling; no browser support is implied.
 
 ### Phase 8 — Credential UX, remember/forget, and cleanup
 

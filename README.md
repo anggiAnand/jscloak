@@ -104,7 +104,7 @@ node jscloak.js --help
 JSCloak provides two build profiles:
 
 - **native (default):** requires a successful native Node-API build and does not package the portable WebAssembly or JavaScript VM fallback tiers.
-- **portable (explicit opt-in):** allows additional execution tiers for environments where portability is required. The JavaScript fallback is more inspectable and is accompanied by a warning.
+- **portable (explicit opt-in):** packages the native tier when available, a WebAssembly VM tier unless `--no-wasm` is selected, and a JavaScript VM fallback. The JavaScript fallback is more inspectable and is accompanied by a warning.
 
 Choose the profile explicitly when portability is required:
 
@@ -116,7 +116,7 @@ The portable profile is a compatibility option, not an equivalent security bound
 
 ### Locked artifacts
 
-The locked-artifact path is independent of ordinary obfuscation output and currently targets the native profile only. It requires all bundled modules to compile into the native VM. Portable locked artifacts are rejected until their runtime tiers are implemented in Phase 7.
+The locked-artifact path is independent of ordinary obfuscation output and has profile-specific payload formats. The native profile emits a native-only v1 payload; the portable profile emits a v2 payload containing the available native and WASM VM tiers plus an encrypted JavaScript VM image. Both require every bundled module to compile into the VM before packaging.
 
     node jscloak.js ./src/index.js --key --output ./dist/index.locked.js
 
@@ -150,7 +150,7 @@ The meaning of --key has changed: it now enables 32-byte symmetric envelope encr
 | `--precheck <file.js>` | Load a pre-initialization JavaScript check. |
 | `--precheck-expected <value>` | Expected precheck result. |
 | `--no-compile` | Skip native compilation where the selected profile permits it. |
-| `--no-wasm` | Skip WebAssembly compilation. |
+| `--no-wasm` | Skip the portable WebAssembly VM tier. Portable locked artifacts still embed the crypto-only WASM helper needed for password/recipient unlocking. |
 | `--no-vm` | Disable VM compilation and use AST transformations only. |
 | `--selective` | Virtualize selected or annotated functions only. |
 | `--vm-only <names>` | Functions to force into the VM. |
@@ -174,7 +174,7 @@ Run the complete test suite:
 npm test
 ```
 
-Install the optional TypeScript peer dependency first when running TypeScript integration cases. The suite covers CLI behaviour, transformed program execution, VM semantics, runtime validation, and native/WebAssembly integration where the local toolchain permits it.
+Install the optional TypeScript peer dependency first when running TypeScript integration cases. The suite covers CLI behaviour, transformed program execution, VM semantics, runtime validation, native/WebAssembly integration, secure-zero behaviour under optimization, portable locked runtime-tier selection, and cross-provider cryptographic vectors. `npm run build:crypto-wasm-provider` builds the freestanding cryptographic helper used by portable locked artifacts.
 
 When changing compiler or runtime code, add focused regression coverage and run the complete suite. Report platform-specific skips and toolchain limitations accurately.
 

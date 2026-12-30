@@ -12,6 +12,7 @@ const { CLOAK_MARKER } = require("./bundler");
 const { buildJsVmSource } = require("./runtime/vm_fallback");
 const { buildWasmBridgeSource } = require("./runtime/vm_wasm_tpl");
 const { buildMinimalCryptoLoader } = require("./runtime/minimal_crypto_loader");
+const { buildPortableMinimalCryptoLoader } = require("./runtime/minimal_crypto_loader_portable");
 
 function makeCipherParams(rng) {
   const key = Buffer.alloc(32);
@@ -654,7 +655,11 @@ module.exports = ${vRun}();
 function buildBundleStub(params) {
   // One explicit packaging decision: locked artifacts never flow through the
   // standard self-decrypting launcher or its fallback machinery.
-  if (params && params.locked) return buildMinimalCryptoLoader(params.locked);
+  if (params && params.locked) {
+    return params.locked.runtimeProfile === "portable"
+      ? buildPortableMinimalCryptoLoader(params.locked)
+      : buildMinimalCryptoLoader(params.locked);
+  }
   return buildStandardBundleStub(params);
 }
 

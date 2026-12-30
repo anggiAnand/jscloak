@@ -14,38 +14,44 @@ Terms such as *encrypted*, *hidden*, and *protected* refer to transformations or
 
 JSCloak has two build profiles:
 
-| Profile | Native Node-API | WebAssembly | JavaScript VM fallback |
-|---|---|---|---|
-| `native` (default) | Required | Not packaged | Not packaged |
-| `portable` (opt-in) | Included when built | Included when built unless disabled | Included |
+| Profile | Native VM | WASM VM | JavaScript VM | Locked-artifact crypto provider |
+|---|---|---|---|---|
+| `native` (default) | Required | Not packaged | Not packaged | Native Node-API provider |
+| `portable` (opt-in) | Included when built | Included when built unless `--no-wasm` | Included | Freestanding WASM helper |
 
 The native profile requires native compilation and native VM execution. A missing or incompatible native addon, a requested unavailable backend, or a native initialization failure stops execution. It does not silently downgrade to a portable tier.
 
-The portable profile is intended for compatibility across environments. Its launcher may consider another included tier when a higher tier is absent, explicitly bypassed, or unavailable at load time. Once a native addon has loaded, VM initialization and proof errors propagate. WebAssembly decoding and initialization errors also propagate. These rules reduce accidental fallback after a detected runtime failure; they do not make backend transitions impossible to manipulate in a client-controlled process.
+The portable profile is intended for compatibility across environments. For ordinary non-locked artifacts, the standard launcher retains its existing backend-selection behaviour. For portable locked artifacts, the minimal loader authenticates the payload once, then tries only packaged and compatible runtime tiers: native, WASM, then JavaScript. A missing target-compatible addon, addon load/initialization failure, or WASM module load/initialization failure may select the next included tier. Application-module execution errors occur after selection and are never caught to trigger a fallback. The explicit `JSCLOAK_FORCE_WASM=1` and `JSCLOAK_FALLBACK=1` toggles bypass higher tiers. This selection policy is not a trust boundary on a client-controlled process.
 
 The former `--native-only` flag has been removed because native is now the default. Use `--profile portable` to opt into portable tiers. The `--no-compile` and `--no-wasm` options apply only where the selected profile permits those tiers to be omitted.
 
 ### Locked-artifact profile
 
-The --key, --password, and --recipients <file.json> options select a separate Minimal Cryptographic Loader packaging path. This path requires the native profile and runs a strict whole-module VM eligibility pass immediately after bytecode compilation, before native compilation or artifact emission. Every bundled module—including imported modules and JSON module wrappers—must receive a complete VM entry. Unsupported constructs fail with module/function diagnostics and, when available, a source location. Explicit @cloak-ast content, async generators, prechecks, --selective, --vm-only, and --skip-vm are rejected. Ordinary non-locked selective builds retain their existing partial-VM behavior. A locked build never falls through to the standard self-decrypting launcher or a JavaScript/WASM fallback.
+The `--key`, `--password`, and `--recipients <file.json>` options select a separate Minimal Cryptographic Loader packaging path. Locked builds run a strict whole-module VM eligibility pass immediately after bytecode compilation, before native compilation or artifact emission. Every bundled module—including imported modules and JSON module wrappers—must receive a complete VM entry. Unsupported constructs fail with module/function diagnostics and, when available, a source location. Explicit `@cloak-ast` content, async generators, prechecks, `--selective`, `--vm-only`, and `--skip-vm` are rejected. Ordinary non-locked selective builds retain their existing partial-VM behavior. A locked build never falls through to the standard self-decrypting launcher or an unencrypted application-source fallback.
 
-The native VM addon and its module-entry manifest are serialized into a single payload and encrypted with the Phase 3/4 v1 envelope. The loader embeds the native cryptographic provider and the envelope/opening implementation. It opens and authenticates the complete payload before writing/loading the protected VM addon with process.dlopen, and only then calls its initialization function. The v1 payload is uncompressed. The loader does not include the standard outer metadata cipher, zlib path, AST source fallback, or a plaintext alternative.
+The profile determines the encrypted payload layout:
 
-Credential sources are deliberately environment-based until Phase 8 adds interactive TTY handling and optional OS credential storage:
+- **Native profile:** v1 payload containing the platform/architecture-bound native VM addon and module manifest. No WASM VM or JavaScript VM fallback is packaged.
+- **Portable profile:** v2 payload containing the native VM addon when compilation succeeds, the WASM VM module unless `--no-wasm` is selected or the VM toolchain is unavailable, and the JavaScript VM image. All included runtime tiers are inside the authenticated encrypted payload. At least the JavaScript VM image is always packaged.
+
+Portable locked artifacts embed a separate freestanding WASM cryptographic helper because the runtime must open the envelope before it can select an application VM backend. The helper is built from the same pinned HACL and Monocypher C sources as the native provider, with no WASI or host imports. Its exported interface is limited to allocation/reset, ChaCha20-Poly1305, Argon2id, HPKE, and X25519-public-key operations. It starts with 2 MiB linear memory, has a 512 MiB maximum, and uses an arena reset that zeroes the allocated region after each operation. `--no-wasm` disables only the *application VM* WASM tier; the crypto helper remains present so all credential modes continue to work. The helper executes in Node.js and is not a browser runtime or an isolation boundary: host JavaScript can inspect WebAssembly memory.
+
+The loader creates the crypto provider and authenticates/decrypts the envelope before parsing the locked payload or loading/initializing any application VM tier. Authentication failure terminates execution and cannot enter native/WASM/JavaScript fallback selection. After successful authentication, the loader selects a compatible tier. `JSCLOAK_FORCE_WASM=1` skips native and tries WASM followed by JavaScript; `JSCLOAK_FALLBACK=1` selects the JavaScript VM directly. The native addon is staged as a temporary `.node` file; POSIX unlinks it after `dlopen`, while Windows retries cleanup at process exit. The WASM and JavaScript tiers are initialized from decrypted in-memory bytes. After selection, application execution errors propagate; they do not trigger tier switching.
+
+Credential sources remain environment-based until Phase 8 adds interactive TTY handling and optional OS credential storage:
 
 | Mode | Build-time input | Runtime input |
 |---|---|---|
-| Symmetric key | --key; a random 32-byte recovery key is generated and returned separately | JSCLOAK_KEY by default; custom name via --key-env; unpadded base64url |
-| Password | --password with JSCLOAK_BUILD_PASSWORD | JSCLOAK_PASSWORD as UTF-8 |
-| Recipients | --recipients with a JSON file containing 1–16 unpadded-base64url X25519 public keys | JSCLOAK_PRIVATE_KEYS as a JSON array of unpadded-base64url private keys |
+| Symmetric key | `--key`; a random 32-byte recovery key is generated and returned separately | `JSCLOAK_KEY` by default; custom name via `--key-env`; unpadded base64url |
+| Password | `--password` with `JSCLOAK_BUILD_PASSWORD` | `JSCLOAK_PASSWORD` as UTF-8 |
+| Recipients | `--recipients` with a JSON file containing 1–16 unpadded-base64url X25519 public keys | `JSCLOAK_PRIVATE_KEYS` as a JSON array of unpadded-base64url private keys |
 
-The previous --key <secret> meaning was a local VM-initialization proof input, not encryption. It is now explicitly named --legacy-key-proof for standard, non-locked artifacts only. Its build input defaults to JSCLOAK_BUILD_LEGACY_KEY and runtime input defaults to JSCLOAK_LEGACY_KEY. It must not be described as a cryptographic vault.
+The previous `--key <secret>` meaning was a local VM-initialization proof input, not encryption. It is now explicitly named `--legacy-key-proof` for standard, non-locked artifacts only. Its build input defaults to `JSCLOAK_BUILD_LEGACY_KEY` and runtime input defaults to `JSCLOAK_LEGACY_KEY`. It must not be described as a cryptographic vault.
 
-The embedded crypto provider is loaded before the envelope can be opened because it performs the opening operation; it is not the protected application VM addon. The target VM addon is not loaded or initialized until after AEAD verification. After successful authentication, plaintext exists in process memory and is available to the process owner or instrumentation. This design raises the cost of static artifact inspection but does not resist a machine owner who can inspect or modify the running process. The cleartext provider binary and loader are also part of the distributed artifact and are not themselves a trust anchor. On POSIX, the temporary protected VM addon file is unlinked after dlopen; on Windows, where the mapped .node file may remain locked, cleanup is retried at process exit on a best-effort basis. The decrypted native image can therefore remain as a temporary file during a Windows process lifetime and must not be treated as secure-at-rest storage.
-
+The native and WASM crypto providers are loaded before the envelope can be opened because they perform the opening operation; they are not the protected application VM. The target VM addon/module is not loaded or initialized until after AEAD verification. After successful authentication, plaintext exists in process memory and is available to the process owner or instrumentation. The helper and loader are also part of the distributed artifact and are not trust anchors. This design raises the cost of static artifact inspection but does not resist a machine owner who can inspect or modify the running process. The v1/v2 payloads are not compressed. On POSIX, the temporary protected native VM addon file is unlinked after `dlopen`; on Windows, where the mapped `.node` file may remain locked, cleanup is retried at process exit on a best-effort basis.
 ### Portable fallback warning
 
-Portable builds warn that the JavaScript VM representation can be extracted from the generated artifact. If execution enters that fallback, the launcher also emits a runtime notice. `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` suppresses the notice only; it does not remove the fallback or change its security properties.
+Portable builds warn that the JavaScript VM representation can be extracted from the generated artifact. For portable locked artifacts the JavaScript VM image is encrypted at rest in the v2 payload, but is present in plaintext in process memory after successful authentication and can be inspected by the machine owner. If execution enters that fallback, the launcher also emits a runtime notice. `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` suppresses the notice only; it does not remove the fallback or change its security properties.
 
 ## 3. Payload transforms and cryptographic limitations
 
@@ -109,6 +115,6 @@ CI success validates only the exact workflow revision, runner images, toolchains
 
 ## 8. Implementation and verification references
 
-The mechanisms described here are implemented in `src/native_compiler.js`, `src/runtime/anti_debug.js`, `src/runtime/vm_hardening.js`, and `src/vm_image.js`. Their Phase 5 regression coverage is in `tests/vm-conformance/phase5.test.cjs`; evidence and platform limitations are tracked in `DEVELOPMENT_ROADMAP.md`.
+The mechanisms described here are implemented in `src/native_compiler.js`, `src/runtime/anti_debug.js`, `src/runtime/vm_hardening.js`, `src/vm_image.js`, `src/crypto/secure_zero.h`, `src/crypto/crypto_provider_wasm.c`, `src/crypto/wasm_provider.js`, and `src/runtime/minimal_crypto_loader_portable.js`. Phase 5 security-assessment regression coverage is in `tests/vm-conformance/phase5.test.cjs`; locked-loader regressions are in `tests/crypto/phase5-loader.test.cjs` and `tests/crypto/phase6-eligibility.test.cjs`; Phase 7 runtime integration coverage is in `tests/crypto/phase7-runtime-integration.test.cjs`. Evidence and platform limitations are tracked in `DEVELOPMENT_ROADMAP.md` and `CRYPTOGRAPHIC_LOADER_PLAN.md`.
 
 **Operational conclusion:** The native profile removes the portable VM fallback representations, but its native binary remains extractable and the running process remains observable. The portable profile improves compatibility by including additional execution tiers, including a JavaScript fallback that is more directly inspectable. Neither profile protects secrets or authoritative decisions placed on a client-controlled machine.
