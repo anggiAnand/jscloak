@@ -13,6 +13,7 @@ import "./vm-conformance/phase5.test.cjs";
 import "./vm-conformance/phase6.test.cjs";
 import "./vm-conformance/phase7.test.cjs";
 import "./vm-conformance/phase8.test.cjs";
+import "./crypto/phase3-4.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);

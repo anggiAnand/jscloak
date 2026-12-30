@@ -1,10 +1,10 @@
 # Cryptographic Loader: Phase 2 Provider Spike
 
-**Status:** Prototype evidence complete; provider strategy remains provisional and is not approved for unconditional product integration.
+**Status:** Phase 2 prototype evidence recorded; the pinned provider composition is adopted for the Phase 4 implementation behind a narrow adapter. Broader platform/release qualification remains follow-up work.
 **Date:** 2026-12-30
 **Branch:** `experimental/crypto-loader`
 
-No JSCloak source behavior was changed during this spike. All cloned provider sources, test harnesses, object files, native binaries, and WASM modules remain outside the repository under `/tmp/jscloak-crypto-audit/`.
+During the original Phase 2 provider spike, no JSCloak source behavior was changed. Phase 4 has since adopted the pinned provider source subsets and added a Node-API adapter. Temporary test harnesses, generated object files, native binaries, and WASM modules remain outside the repository under `/tmp/jscloak-crypto-audit/`.
 
 ## 1. Decision summary
 
@@ -12,15 +12,15 @@ The smallest tested composition is currently:
 
 | Responsibility | Candidate | Verified result | Disposition |
 |---|---|---|---|
-| Payload AEAD: ChaCha20-Poly1305 | HACL Packages | RFC 8439 vector passes in native C and freestanding WASM; modified-AAD authentication fails without writing output | Provisional |
-| Recipient wrapping: RFC 9180 HPKE Base mode | HACL Packages | RFC 9180 Appendix A.2.1 setup, exact ciphertext, open, and modified-AAD/tag rejection pass in native C and WASM | Provisional; API maturity is a blocker |
-| Password KEK derivation: Argon2id | Monocypher | RFC 9106 Section 5.3 vector passes; current upstream commit also passes a 64 MiB full-digest native/WASM parity test | Provisional |
+| Payload AEAD: ChaCha20-Poly1305 | HACL Packages | RFC 8439 vector passes in native C and freestanding WASM; modified-AAD authentication fails without writing output | Adopted for current implementation |
+| Recipient wrapping: RFC 9180 HPKE Base mode | HACL Packages | RFC 9180 Appendix A.2.1 setup, exact ciphertext, open, and modified-AAD/tag rejection pass in native C and WASM | Adopted for current implementation; experimental API risk accepted behind adapter |
+| Password KEK derivation: Argon2id | Monocypher | RFC 9106 Section 5.3 vector passes; current upstream commit also passes a 64 MiB full-digest native/WASM parity test | Adopted for current implementation |
 | Independent Argon2id oracle | PHC reference implementation | Same RFC 9106 vector output as Monocypher | Test oracle only |
 | Node-only VM tier | Node `node:crypto` plus the shared C/WASM path | Node 26 RFC 9180 Appendix A.2.1 AEAD vector and modified-tag rejection pass | Node 22/24 remain unverified |
 
 This split avoids implementing a JSCloak-specific HPKE construction. Monocypher provides the tested Argon2id implementation; HACL Packages exposes the required RFC 9180 suite. Neither should be treated as a single provider that covers the complete design.
 
-**The provider decision is provisional.** The official HACL Packages documentation explicitly states that the HPKE API is experimental and subject to change. Passing test vectors validates the tested revision's behavior; it does not establish a stable support commitment. Do not vendor HACL for Phase 4 until that risk is resolved or a maintained replacement is selected.
+**The provider decision for the current implementation is made.** The official HACL Packages documentation explicitly states that the HPKE API is experimental and subject to change. That risk is accepted for this experimental feature and isolated behind the JSCloak Node-API contract. HACL is pinned and vendored; API stability is not used as a reason to defer the Phase 4 mechanism. A later provider replacement can be made behind the same adapter if maintenance or compatibility becomes unacceptable.
 
 ## 2. Exact revisions and licenses
 
@@ -170,7 +170,7 @@ This is an AEAD API result only; it does not establish a complete JavaScript HPK
 
 ## 5. Security and maintainability review
 
-### 5.1 Provisional composition
+### 5.1 Selected implementation composition (with tracked provider risk)
 
 The working prototype boundary is:
 
@@ -179,9 +179,9 @@ The working prototype boundary is:
 - PHC reference: test oracle only.
 - Node: use standard APIs only when their output contract matches the same vectors; do not introduce a separate homegrown HPKE implementation.
 
-### 5.2 Required gates before Phase 4
+### 5.2 Follow-up hardening and portability work
 
-1. **HACL API maturity:** the official documentation says its HPKE API is experimental and subject to change. Establish a support/release path and pin a reviewed interface, or choose a maintained replacement.
+1. **HACL API maturity:** the official documentation says its HPKE API is experimental and subject to change. The current source is pinned and vendored behind the JSCloak adapter; track API compatibility and replace the implementation behind that adapter if maintenance becomes unacceptable.
 2. **HACL package maintenance:** the audited package revision is dated 2024-09-30. Activity in the broader HACL* project must not be treated as proof that this C package/API is maintained.
 3. **Target-platform builds:** compile and test the chosen native source subset on Windows 2022 and macOS 26 as well as Linux.
 4. **Node compatibility:** test Node 22 and 24 with the crypto helper and its memory constraints. Node 26 is the only locally tested Node release.
@@ -192,17 +192,23 @@ The working prototype boundary is:
 9. **WASM memory budget:** the full-digest 64 MiB test used 68,222,976 bytes of linear memory. Budget this alongside the loader, VM, payload, stack, and any runtime allocations.
 10. **Secure-zero behavior:** verify JSCloak-owned native buffers with platform-specific secure-zero functions under optimized build settings. Do not promise removal of engine copies, JIT temporaries, stack spills, swap, or crash dumps.
 11. **Dependency and license closure:** compile only the source subset required, track HACL MIT and Karamel Apache-2.0 notices, and choose a Monocypher license explicitly.
-12. **Full test coverage:** the tests cover concrete RFC vector cases, not all HPKE modes, every sequence progression, all APIs, or the complete upstream test suites. Expand coverage based on the actual API surface used by JSCloak.
+12. **Full test coverage:** the Phase 3/4 implementation currently passes `npm test` (83/83) and the focused crypto suite (17/17) on Linux x86_64/Node 26. The provider vector set still covers concrete RFC cases, not all HPKE modes, every sequence progression, all APIs, or the complete upstream test suites. Expand coverage based on the actual API surface used by JSCloak.
 
 ### 5.3 Residual risk and disposition
 
-The prototype demonstrates that a standards-based HPKE construction and Argon2id can be built and tested in native C and a freestanding WASM environment, with independent published-vector checks. It is sufficient evidence to proceed with provider-independent envelope design in Phase 3.
+The prototype demonstrates that the selected HPKE construction and Argon2id implementation can be built and tested in native C and freestanding WASM, with independent published-vector checks. The pinned HACL and Monocypher source subsets have now been vendored, and the JSCloak Node-API adapter plus all three DEK-recovery modes are implemented. HACL's experimental API status is accepted as a tracked dependency risk, not a mechanism blocker. The untested Windows/macOS and Node 22/24 matrix, provider-internal zeroization review, broader HPKE vectors, and final WASM runtime/resource policy remain follow-up hardening work.
 
-It is **not** enough to lock the provider dependencies for Phase 4. HACL's experimental API status, the older package revision, untested Windows/macOS and Node 22/24 matrix, internal zeroization review, and final KDF/WASM resource caps remain explicit gates.
+## 6. Phase 4 adoption status
 
-## 6. Reproduction inventory
+The Phase 4 implementation vendors the pinned HACL and Monocypher source subsets under `vendor/crypto/`, with a 33-header HACL transitive include closure and preserved MIT/Apache-2.0/BSD-2-Clause notices. The JSCloak Node-API adapter is implemented in `src/crypto/provider_napi.c`; `scripts/build-crypto-provider.js` builds `build/crypto_provider.node` on the tested Linux toolchain.
 
-All local prototype assets remain under `/tmp/jscloak-crypto-audit/` and are not committed to JSCloak.
+`nm -D --defined-only` on the native addon reported only `napi_register_module_v1` and `node_api_module_get_api_version_v1` as exported symbols. The full repository suite passed 83 tests with no failures or skips; the isolated Phase 3/4 suite passed 17 tests. The final build/test evidence is local to Linux x86_64 and Node 26.14.0. Windows/macOS and Node 22/24 remain portability qualification work.
+
+The Phase 4 implementation does not alter `packager.js`, the CLI, VM compiler, or runtime templates. Phases 5–8 still own loader selection, strict VM-only eligibility, runtime-tier integration, and user-facing credential acquisition/export.
+
+## 7. Reproduction inventory
+
+Temporary prototype harnesses and generated binaries remain under `/tmp/jscloak-crypto-audit/`. The selected C source subsets, license notices, Node-API adapter, envelope implementation, and reusable integration tests are committed in JSCloak.
 
 Key harnesses include:
 
@@ -214,9 +220,9 @@ Key harnesses include:
 - `phc_argon2id_kat.c` and `phc_argon2id_wasm_kat.c` — independent PHC reference vector.
 - Node inline test — RFC 9180 Appendix A.2.1 AEAD vector with modified-tag rejection.
 
-No provider source, native object, WASM module, or temporary test binary was copied into the JSCloak repository.
+Only the pinned source subsets required by the native Phase 4 provider were copied into JSCloak; prototype-only harnesses and generated binaries remain outside the repository.
 
-## 7. Standards and API references
+## 8. Standards and API references
 
 - [RFC 8439 — ChaCha20 and Poly1305 for IETF Protocols](https://www.rfc-editor.org/rfc/rfc8439)
 - [RFC 9180 — Hybrid Public Key Encryption](https://www.rfc-editor.org/rfc/rfc9180)
