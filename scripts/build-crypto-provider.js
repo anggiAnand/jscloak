@@ -16,8 +16,6 @@ const HACL_SOURCES = [
   "Hacl_AEAD_Chacha20Poly1305.c",
   "Hacl_Chacha20.c",
   "Hacl_MAC_Poly1305.c",
-  "Hacl_HKDF.c",
-  "Hacl_HMAC.c",
   "Hacl_Hash_SHA2.c",
 ];
 
@@ -52,6 +50,8 @@ function buildArgs(compiler, outputPath) {
   const sourceFiles = [
     path.join(ROOT, "src", "crypto", "provider_napi.c"),
     ...HACL_SOURCES.map((name) => path.join(HACL, "src", name)),
+    path.join(ROOT, "src", "crypto", "hacl_sha256_hmac.c"),
+    path.join(ROOT, "src", "crypto", "hacl_sha256_hkdf.c"),
     path.join(MONOCYPHER, "src", "monocypher.c"),
   ];
   const args = [
@@ -73,11 +73,7 @@ function buildArgs(compiler, outputPath) {
   if (process.platform === "darwin") {
     args.push("-bundle", "-undefined", "dynamic_lookup", "-Wl,-dead_strip");
   } else if (process.platform === "win32") {
-    // Each HACL translation unit exposes several unrelated digest variants.
-    // With -ffunction-sections, REF removes unused COMDAT functions so this
-    // Windows link has the same narrow SHA-256 dependency closure as ELF
-    // --gc-sections and does not require unused SHA-1/BLAKE2 implementations.
-    args.push("-shared", "-Wl,/OPT:REF");
+    args.push("-shared");
     const nodeLibCandidates = [
       process.env.NODE_LIB_FILE,
       process.env.NODE_LIB_DIR ? path.join(process.env.NODE_LIB_DIR, "node.lib") : null,
