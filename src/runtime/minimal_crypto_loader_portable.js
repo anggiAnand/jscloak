@@ -39,7 +39,8 @@ function buildPortableMinimalCryptoLoader({
 
   const source = [
     "#!/usr/bin/env node",
-    "/* Protected by JSCloak — portable Node.js runtime profile. */",
+    "/* Protected by JSCloak */",
+    "/* Portable Node.js runtime profile. */",
     '"use strict";',
     'if (typeof process === "undefined" || !process.versions || !process.versions.node) throw new Error("This portable protected artifact requires Node.js.");',
     'var _cr = require("node:crypto");',
@@ -104,36 +105,37 @@ function buildPortableMinimalCryptoLoader({
     '    throw new Error("E0");',
     "  }",
     "}",
+    "function _credentialInputError(message) { var error = new Error(message); error.code = 'ERR_JSCLOAK_CREDENTIAL_INPUT'; return error; }",
     "function _decodeBase64Url(value, expectedLength, label) {",
     "  if (typeof value !== \"string\" || value.length !== Math.ceil(expectedLength * 8 / 6) || !/^[A-Za-z0-9_-]+$/.test(value)) {",
-    '    throw new Error(label + " must be unpadded base64url of the expected length.");',
+    '    throw _credentialInputError(label + " must be unpadded base64url of the expected length.");',
     "  }",
     '  var decoded = Buffer.from(value, "base64url");',
     '  if (decoded.length !== expectedLength || decoded.toString("base64url") !== value) {',
-    '    decoded.fill(0); throw new Error(label + " has an invalid byte length or encoding.");',
+    '    decoded.fill(0); throw _credentialInputError(label + " has an invalid byte length or encoding.");',
     "  }",
     "  return decoded;",
     "}",
     "function _getCredentials(keyMode) {",
     "  if (keyMode === _cryptoEnvelope.KEY_MODE_SYMMETRIC) {",
     "    var keyValue = process.env[__JSC_KEY_ENV__];",
-    '    if (keyValue === undefined) throw new Error("Set " + __JSC_KEY_ENV__ + " to the 32-byte base64url recovery key.");',
+    '    if (keyValue === undefined) throw _credentialInputError("Set " + __JSC_KEY_ENV__ + " to the 32-byte base64url recovery key.");',
     '    return { mode: "key", key: _decodeBase64Url(keyValue, 32, __JSC_KEY_ENV__) };',
     "  }",
     "  if (keyMode === _cryptoEnvelope.KEY_MODE_PASSWORD) {",
     "    var passwordValue = process.env.JSCLOAK_PASSWORD;",
-    '    if (passwordValue === undefined) throw new Error("Set JSCLOAK_PASSWORD to the passphrase for this artifact.");',
+    '    if (passwordValue === undefined) throw _credentialInputError("Set JSCLOAK_PASSWORD to the passphrase for this artifact.");',
     '    var passwordLength = Buffer.byteLength(passwordValue, "utf8");',
-    '    if (passwordLength < 1 || passwordLength > 1024) throw new Error("JSCLOAK_PASSWORD must encode to 1–1024 UTF-8 bytes.");',
+    '    if (passwordLength < 1 || passwordLength > 1024) throw _credentialInputError("JSCLOAK_PASSWORD must encode to 1–1024 UTF-8 bytes.");',
     '    return { mode: "password", password: Buffer.from(passwordValue, "utf8") };',
     "  }",
     "  if (keyMode === _cryptoEnvelope.KEY_MODE_RECIPIENTS) {",
     "    var privateKeyValue = process.env.JSCLOAK_PRIVATE_KEYS;",
-    '    if (privateKeyValue === undefined) throw new Error("Set JSCLOAK_PRIVATE_KEYS to a JSON array of base64url X25519 private keys.");',
-    '    if (privateKeyValue.length > 1024) throw new Error("JSCLOAK_PRIVATE_KEYS exceeds the 1024-character limit.");',
+    '    if (privateKeyValue === undefined) throw _credentialInputError("Set JSCLOAK_PRIVATE_KEYS to a JSON array of base64url X25519 private keys.");',
+    '    if (Buffer.byteLength(privateKeyValue, "utf8") > 4096) throw _credentialInputError("JSCLOAK_PRIVATE_KEYS exceeds the 4096-byte limit.");',
     "    var encodedKeys;",
-    '    try { encodedKeys = JSON.parse(privateKeyValue); } catch (_) { throw new Error("JSCLOAK_PRIVATE_KEYS must be a JSON array."); }',
-    '    if (!Array.isArray(encodedKeys) || encodedKeys.length < 1 || encodedKeys.length > 16) throw new Error("JSCLOAK_PRIVATE_KEYS must contain between 1 and 16 keys.");',
+    '    try { encodedKeys = JSON.parse(privateKeyValue); } catch (_) { throw _credentialInputError("JSCLOAK_PRIVATE_KEYS must be a JSON array."); }',
+    '    if (!Array.isArray(encodedKeys) || encodedKeys.length < 1 || encodedKeys.length > 16) throw _credentialInputError("JSCLOAK_PRIVATE_KEYS must contain between 1 and 16 keys.");',
     "    var privateKeys = [];",
     "    try { for (var i = 0; i < encodedKeys.length; i++) privateKeys.push(_decodeBase64Url(encodedKeys[i], 32, \"recipient private key\")); }",
     "    catch (error) { for (var j = 0; j < privateKeys.length; j++) privateKeys[j].fill(0); throw error; }",
@@ -167,7 +169,7 @@ function buildPortableMinimalCryptoLoader({
     "  try { opened = _openArtifact(sealed, provider); }",
     "  catch (error) {",
     '    if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") throw new Error("Unable to unlock: the credential is invalid or the protected payload is damaged.");',
-    '    if (error && typeof error.message === "string" && /^Set |^JSCLOAK_/.test(error.message)) throw error;',
+    '    if (error && error.code === "ERR_JSCLOAK_CREDENTIAL_INPUT") throw error;',
     '    throw new Error("Invalid protected artifact.");',
     "  } finally { sealed.fill(0); }",
     "  var plain = opened.plaintext;",
@@ -201,6 +203,7 @@ function buildPortableMinimalCryptoLoader({
     "  else if (forceWasm) { vmExec = tryWasm(); if (vmExec) selectedTier = \"wasm\"; if (!vmExec) { vmExec = tryJs(); if (vmExec) selectedTier = \"js\"; } }",
     "  else { vmExec = tryNative(); if (vmExec) selectedTier = \"native\"; if (!vmExec) { vmExec = tryWasm(); if (vmExec) selectedTier = \"wasm\"; } if (!vmExec) { vmExec = tryJs(); if (vmExec) selectedTier = \"js\"; } }",
     "  if (!vmExec) { bundle.nativeBytes.fill(0); bundle.wasmBytes.fill(0); bundle.vmImage.fill(0); throw new Error(\"No packaged, compatible VM runtime is available.\"); }",
+    '  if (selectedTier === "js" && process.env.JSCLOAK_SUPPRESS_FALLBACK_WARNING !== "1") { try { process.stderr.write("[jscloak] Warning: executing the JavaScript fallback tier from this portable artifact.\\n"); } catch (_) {} }',
     "  bundle.nativeBytes.fill(0); bundle.wasmBytes.fill(0);",
     "  if (selectedTier !== \"js\") bundle.vmImage.fill(0);",
     "  var moduleMap = Object.create(null);",
@@ -223,15 +226,15 @@ function buildPortableMinimalCryptoLoader({
   ].join("\n");
 
   return source
-    .replace("__JSC_ENVELOPE_SOURCE__", envelopeSource)
-    .replace("__JSC_CRYPTO_SOURCE__", cryptoSource)
-    .replace("__JSC_LOCKED_SOURCE__", lockedPayloadSource)
-    .replace("__JSC_WASM_PROVIDER_SOURCE__", wasmProviderSource)
-    .replace("__JSC_JS_VM_SOURCE__", jsVmSource)
-    .replace("__JSC_WASM_VM_SOURCE__", wasmVmSource)
+    .replace("__JSC_ENVELOPE_SOURCE__", () => envelopeSource)
+    .replace("__JSC_CRYPTO_SOURCE__", () => cryptoSource)
+    .replace("__JSC_LOCKED_SOURCE__", () => lockedPayloadSource)
+    .replace("__JSC_WASM_PROVIDER_SOURCE__", () => wasmProviderSource)
+    .replace("__JSC_JS_VM_SOURCE__", () => jsVmSource)
+    .replace("__JSC_WASM_VM_SOURCE__", () => wasmVmSource)
     .replaceAll("__JSC_KEY_ENV__", JSON.stringify(keyEnv))
-    .replace("__JSC_CRYPTO_WASM_B64__", JSON.stringify(providerB64))
-    .replace("__JSC_SEALED_B64__", JSON.stringify(sealedB64));
+    .replace("__JSC_CRYPTO_WASM_B64__", () => JSON.stringify(providerB64))
+    .replace("__JSC_SEALED_B64__", () => JSON.stringify(sealedB64));
 }
 
 module.exports = { buildPortableMinimalCryptoLoader };

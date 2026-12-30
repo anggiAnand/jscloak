@@ -32,20 +32,38 @@ static napi_value throw_error(napi_env env, const char *message) {
 }
 
 static int get_buffer(napi_env env, napi_value value, uint8_t **data, size_t *length, const char *name) {
-    bool is_buffer = false;
-    if (napi_is_buffer(env, value, &is_buffer) != napi_ok || !is_buffer) {
-        char message[128];
-        snprintf(message, sizeof(message), "%s must be a Buffer", name);
-        throw_type(env, message);
+    bool is_typed_array = false;
+    if (napi_is_typedarray(env, value, &is_typed_array) != napi_ok) {
+        throw_type(env, "Unable to inspect byte input.");
         return 0;
     }
+
     void *ptr = NULL;
-    if (napi_get_buffer_info(env, value, &ptr, length) != napi_ok) {
-        char message[128];
-        snprintf(message, sizeof(message), "%s is not a readable Buffer", name);
-        throw_type(env, message);
-        return 0;
+    if (is_typed_array) {
+        napi_typedarray_type array_type = napi_int8_array;
+        size_t element_length = 0;
+        napi_value array_buffer = NULL;
+        size_t byte_offset = 0;
+        if (napi_get_typedarray_info(env, value, &array_type, &element_length, &ptr,
+                                     &array_buffer, &byte_offset) != napi_ok ||
+            array_type != napi_uint8_array) {
+            char message[128];
+            snprintf(message, sizeof(message), "%s must be a Buffer or Uint8Array", name);
+            throw_type(env, message);
+            return 0;
+        }
+        *length = element_length;
+    } else {
+        bool is_buffer = false;
+        if (napi_is_buffer(env, value, &is_buffer) != napi_ok || !is_buffer ||
+            napi_get_buffer_info(env, value, &ptr, length) != napi_ok) {
+            char message[128];
+            snprintf(message, sizeof(message), "%s must be a Buffer or Uint8Array", name);
+            throw_type(env, message);
+            return 0;
+        }
     }
+
     static uint8_t empty_buffer;
     if (ptr == NULL && *length != 0) {
         char message[128];

@@ -1,10 +1,10 @@
 # JSCloak Cryptographic Envelope v1
 
-**Status:** Implemented reference format and Phase 4 cryptographic foundation.
+**Status:** Implemented v1 wire format, integrated into native v1 and portable v2 locked-artifact profiles (Phase 7).
 **Date:** 2026-12-30
 **Wire format:** Version 1
 
-This specification defines the first binary format for an encrypted serialized VM payload. It is independent of JSCloak's VM image encoding and does not imply that the packager or loader is already integrated.
+This specification defines the v1 binary envelope for an encrypted serialized VM payload. It remains independent of the VM image encoding, but is now integrated into JSCloak's dedicated locked-artifact loaders. Native locked artifacts use the v1 payload framing; portable locked artifacts wrap the authenticated v1 envelope and their runtime tiers in the portable v2 payload framing.
 
 ## 1. Security model and invariants
 

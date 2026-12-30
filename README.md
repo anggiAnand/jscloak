@@ -31,7 +31,7 @@
 - Native Node-API execution, with an optional portable profile.
 - Configurable runtime checks and anti-debug policy.
 - Optional authenticated locked artifacts using ChaCha20-Poly1305, Argon2id, and HPKE recipient wrapping.
-- A dedicated native-only minimal loader for locked artifacts; no AST/portable fallback path is emitted.
+- Authenticated locked artifacts with strict whole-module VM eligibility; native and portable profiles use a dedicated minimal loader and never emit an AST source fallback.
 - Cross-platform build and test automation for supported Node.js environments.
 
 JSCloak is a build-time tool. It does not replace server-side authorization, secret management, code signing, or operating-system isolation.
@@ -116,13 +116,13 @@ The portable profile is a compatibility option, not an equivalent security bound
 
 ### Locked artifacts
 
-The locked-artifact path is independent of ordinary obfuscation output and has profile-specific payload formats. The native profile emits a native-only v1 payload; the portable profile emits a v2 payload containing the available native and WASM VM tiers plus an encrypted JavaScript VM image. Both require every bundled module to compile into the VM before packaging.
+The locked-artifact path is independent of ordinary obfuscation output and has profile-specific payload formats. The native profile emits a v1 payload for its platform-bound native VM; the portable profile emits a v2 payload containing the available native and WASM VM tiers plus an encrypted JavaScript VM image. Both require every bundled module to compile into the VM before packaging; neither emits an AST-source fallback. Portable locked artifacts warn on stderr if execution actually selects the JavaScript VM tier; `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` suppresses only that notice.
 
     node jscloak.js ./src/index.js --key --output ./dist/index.locked.js
 
 The build generates a random 32-byte recovery key and reports it separately on standard error. Store it outside the artifact. At runtime, provide its unpadded base64url value through JSCLOAK_KEY (or a custom name selected with --key-env). Do not put the recovery key in source control, artifact text, shell history, or process arguments.
 
-Alternative credentials are selected with --password or --recipients <file.json>. Password builds read JSCLOAK_BUILD_PASSWORD; the resulting program reads JSCLOAK_PASSWORD. Recipient files contain a JSON array of 1–16 raw X25519 public keys encoded as unpadded base64url strings; the running program reads the matching private keys from JSCLOAK_PRIVATE_KEYS, also as a JSON array of base64url strings. Credential UX, interactive TTY input, and OS credential storage are not yet implemented.
+Alternative credentials are selected with --password or --recipients <file.json>. Password builds read JSCLOAK_BUILD_PASSWORD; the resulting program reads JSCLOAK_PASSWORD. Recipient files contain a JSON array of 1–16 raw X25519 public keys encoded as unpadded base64url strings; the running program reads the matching private keys from JSCLOAK_PRIVATE_KEYS, also as a JSON array of base64url strings (up to 4,096 UTF-8 bytes). Credential UX, interactive TTY input, and OS credential storage are not yet implemented.
 
 Locked builds run a strict whole-module VM eligibility pass immediately after bytecode compilation and before native compilation or artifact emission. Every bundled module—including imported modules and JSON module wrappers—must have a complete VM entry in the serialized image. The validator rejects unsupported constructs with the source module, function name, optional line/column, and reason; it also rejects @cloak-ast, async generators, prechecks, --selective, --vm-only, and --skip-vm. Ineligible builds fail before a loader artifact is written. Ordinary non-locked selective compilation remains unchanged. The v1 payload is not compressed. A local machine owner can still instrument the loader and inspect decrypted material in process memory; locked mode is not a substitute for server-side secrets or authorization. The decrypted native addon is staged in a temporary file for loading: POSIX unlinks it after dlopen, while Windows cleanup is retried at process exit because the mapped file may remain locked.
 

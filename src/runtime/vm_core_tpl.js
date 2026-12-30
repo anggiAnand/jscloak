@@ -1691,7 +1691,18 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
       napi_create_string_utf8(env, (const char *)(plain + off), slen, &sval);
       off += slen;
       napi_value bres = call_helper(vm, 28u, 1u, &sval);
-      cv = bres ? bres : v_undef;
+      if (!bres) {
+        bool pending = false;
+        napi_is_exception_pending(env, &pending);
+        if (pending) {
+          napi_value ignored = NULL;
+          napi_get_and_clear_last_exception(env, &ignored);
+        }
+        jsc_memzero(plain, (size_t)sizeof(JSC_BLOB));
+        free(plain);
+        return 0;
+      }
+      cv = bres;
     } else {
       uint32_t slen = read_u32(plain + off); off += 4u;
       napi_create_string_utf8(env, (const char *)(plain + off), slen, &cv);

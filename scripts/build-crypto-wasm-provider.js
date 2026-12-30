@@ -18,10 +18,10 @@ const HACL_SOURCES = [
   "Hacl_Hash_SHA2.c",
 ];
 
-function findTool(name) {
+function findTool(name, explicit = null) {
   const candidates = name === "clang"
-    ? [process.env.WASM_CC, "clang"]
-    : [process.env.WASM_LD, "wasm-ld"];
+    ? [explicit, process.env.WASM_CC, "clang"]
+    : [explicit, process.env.WASM_LD, "wasm-ld"];
   for (const candidate of candidates.filter(Boolean)) {
     try {
       execFileSync(candidate, ["--version"], { stdio: "ignore" });
@@ -60,13 +60,57 @@ function buildArgs(outputPath) {
   ];
 }
 
+function buildEnvironmentForLinker(linkerPath, baseEnv = process.env) {
+  const linkerDir = path.dirname(linkerPath);
+  return {
+    ...baseEnv,
+    PATH: linkerDir === "."
+      ? (baseEnv.PATH || "")
+      : linkerDir + path.delimiter + (baseEnv.PATH || ""),
+  };
+}
+
 function buildCryptoWasmProvider(options = {}) {
   const outputPath = path.resolve(options.outputPath || OUTPUT);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   const compiler = options.compiler || findTool("clang");
-  findTool("wasm-ld");
-  execFileSync(compiler, buildArgs(outputPath), { stdio: "inherit", cwd: ROOT });
+  const linker = options.linker || findTool("wasm-ld");
+  const env = buildEnvironmentForLinker(linker);
+  execFileSync(compiler, buildArgs(outputPath), { stdio: "inherit", cwd: ROOT, env });
   return outputPath;
+}
+
+function ensureCryptoWasmProvider(options = {}) {
+  const outputPath = path.resolve(options.outputPath || OUTPUT);
+  try {
+    const stat = fs.statSync(outputPath);
+    if (stat.isFile() && stat.size > 0) return outputPath;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  const outputDir = path.dirname(outputPath);
+  fs.mkdirSync(outputDir, { recursive: true });
+  const tempDir = fs.mkdtempSync(path.join(outputDir, ".jscloak-wasm-provider-"));
+  const tempOutput = path.join(tempDir, path.basename(outputPath));
+  try {
+    buildCryptoWasmProvider({ ...options, outputPath: tempOutput });
+    try {
+      fs.renameSync(tempOutput, outputPath);
+    } catch (error) {
+      // Windows rename does not replace an existing destination; another
+      // builder may have atomically published the same deterministic helper.
+      try {
+        const existing = fs.statSync(outputPath);
+        if (!existing.isFile() || existing.size === 0) throw error;
+      } catch {
+        throw error;
+      }
+    }
+    return outputPath;
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 if (require.main === module) {
@@ -79,4 +123,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildCryptoWasmProvider, OUTPUT };
+module.exports = { buildCryptoWasmProvider, ensureCryptoWasmProvider, findTool, buildArgs, buildEnvironmentForLinker, OUTPUT };

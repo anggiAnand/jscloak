@@ -1529,7 +1529,7 @@ function compileBundleToVM(modules, options = {}) {
       if (mod.hasAsyncGenerator) {
         return ineligibleModule(mod, {
           functionName: "<module entry>",
-          reason: "module contains an async generator, which the native VM profile cannot represent",
+          reason: "module contains an async generator, which the selected VM profile cannot represent",
         });
       }
       if (mod.astTagged.size > 0) {
