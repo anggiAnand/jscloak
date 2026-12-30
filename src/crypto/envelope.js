@@ -20,6 +20,8 @@ const BUNDLE_ID_BYTES = 16;
 const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024;
 const MAX_HEADER_BYTES = 0xffff;
 const MAX_RECIPIENTS = 16;
+const MIN_ENVELOPE_BYTES = FIXED_HEADER_BYTES + AEAD_TAG_BYTES;
+const MAX_ENVELOPE_BYTES = MAX_PAYLOAD_BYTES + MAX_HEADER_BYTES + AEAD_TAG_BYTES;
 const RECIPIENT_FINGERPRINT_BYTES = 16;
 
 const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
@@ -30,7 +32,7 @@ const TYPED_ARRAY_GETTERS = Object.freeze({
   byteLength: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength").get,
 });
 
-function toEnvelopeBuffer(input) {
+function toEnvelopeBuffer(input, maximumLength = MAX_ENVELOPE_BYTES) {
   let tag;
   let backing;
   let byteOffset;
@@ -46,6 +48,12 @@ function toEnvelopeBuffer(input) {
   if (tag !== "Uint8Array") {
     throw new TypeError("Envelope input must be a Buffer or Uint8Array.");
   }
+  // Reject based on intrinsic view dimensions before creating even a zero-copy
+  // Buffer view. In particular, do not clone an oversized genuine Uint8Array.
+  if (byteLength < MIN_ENVELOPE_BYTES)
+    throw new EnvelopeFormatError("Envelope is truncated.");
+  if (byteLength > maximumLength)
+    throw new EnvelopeFormatError("Envelope exceeds the maximum accepted size.");
   try {
     // Re-wrap using intrinsic dimensions so instance getters cannot spoof the
     // parser's length. Preserve the previous copy semantics for Uint8Array
@@ -234,11 +242,6 @@ function readSafeLength(buffer, offset, name) {
 function parseEnvelope(input) {
   const buffer = toEnvelopeBuffer(input);
   const actualLength = buffer.length;
-  const maximumLength = MAX_PAYLOAD_BYTES + MAX_HEADER_BYTES + AEAD_TAG_BYTES;
-  if (actualLength < FIXED_HEADER_BYTES + AEAD_TAG_BYTES)
-    throw new EnvelopeFormatError("Envelope is truncated.");
-  if (actualLength > maximumLength)
-    throw new EnvelopeFormatError("Envelope exceeds the maximum accepted size.");
   if (!buffer.subarray(0, 8).equals(MAGIC))
     throw new EnvelopeFormatError("Envelope magic is invalid.");
 
@@ -320,6 +323,7 @@ module.exports = {
   ARGON2_DEFAULTS,
   ARGON2_LIMITS,
   EnvelopeFormatError,
+  toEnvelopeBuffer,
   validateArgon2Params,
   validateKeyEnvelope,
   encodeHeader,
