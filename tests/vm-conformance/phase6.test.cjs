@@ -33,6 +33,7 @@ function buildBundle(dir, name, extraArgs = []) {
   const result = runNode([CLI, input, "-o", output, "-q", ...extraArgs], {
     cwd: dir,
     timeout: 120000,
+    env: { ...process.env, JSCLOAK_BUILD_LEGACY_KEY: KEY },
   });
   assert.equal(result.status, 0, name + " build failed:\n" + result.stderr + "\n" + result.stdout);
   assert.ok(fs.existsSync(output), name + " output was not created");
@@ -130,7 +131,7 @@ test("[PHASE-6] native-first profiles, explicit portable fallback, and fail-clos
       assert.doesNotMatch(nativeDecodeFailure.stderr, /JavaScript fallback tier/);
 
       const keyed = buildBundle(dir, "phase6_keyed_portable", [
-        "--profile", "portable", "--key", KEY, "--key-env", KEY_ENV,
+        "--profile", "portable", "--legacy-key-proof", "--legacy-key-env", KEY_ENV,
       ]);
       const missingKeyNative = runBundle(keyed.output);
       assert.notEqual(missingKeyNative.status, 0, "missing runtime key must reject native initialization");

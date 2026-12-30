@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–1 complete; Phase 2 provider evidence recorded; Phases 3–4 complete as a reference envelope and native cryptographic foundation; loader/packager/runtime integration remains outstanding
+**Status:** Phases 0–5 implemented; Phase 2 provider evidence recorded; Phase 5 native Minimal Cryptographic Loader is complete locally, with Ubuntu/Windows Node 22/24 hosted CI qualification pending
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -15,9 +15,10 @@
 - **Phase 1 — Complete.** Repository, fallback, legacy CLI, compiler-eligibility, profile, and local toolchain audit is documented in [`CRYPTOGRAPHIC_LOADER_AUDIT.md`](CRYPTOGRAPHIC_LOADER_AUDIT.md). No source behavior was changed.
 - **Phase 2 — Provider evidence recorded; implementation risk accepted.** The HACL/Monocypher candidate passed the recorded native/WASM vector spike. HACL's HPKE API is experimental; this risk is accepted and isolated behind an adapter rather than used to gate Phase 4. Cross-platform qualification remains follow-up work. See [CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md](CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md).
 - **Phase 3 — Complete.** The v1 envelope, canonical serializer/parser, authenticated context, format specification, golden header, and malformed-input tests are implemented. See [CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md).
-- **Phase 4 — Complete as a cryptographic foundation.** Native Node-API C adapter, payload AEAD, symmetric/password/recipient key envelopes, generated recovery-key API, provider pinning, and all-mode round-trip/vector tests are implemented. The native addon exports only the two Node-API registration symbols. This does not yet integrate the packager or VM loader.
-- **Verification:** `npm test` passed **83/83** on the Arch Linux x86_64 development machine with Node 26.14.0. The focused crypto suite passed **17/17**. The final native provider build succeeded after reducing the HACL headers to the 33-file transitive include closure. This does not establish Windows/macOS or Node 22/24 support.
-- **Remaining implementation boundary:** Minimal Cryptographic Loader/packager separation (Phase 5), strict VM-only compilation (Phase 6), cross-runtime integration (Phase 7), and CLI/TTY/remember-forget UX (Phase 8) have not started.
+- **Phase 4 — Complete as a cryptographic foundation.** Native Node-API C adapter, payload AEAD, symmetric/password/recipient key envelopes, generated recovery-key API, provider pinning, and all-mode round-trip/vector tests are implemented. The native addon exports only the two Node-API registration symbols.
+- **Phase 5 — Implemented locally; hosted CI pending.** Dedicated minimal loader, locked payload framing, explicit packager selector, CLI modes for key/password/recipients, authenticated native VM handoff, and static/runtime tests are implemented. The old proof-only behavior is explicitly isolated behind `--legacy-key-proof`.
+- **Verification:** `npm test` passed **86/86** on the Arch Linux x86_64 development machine with Node 26.14.0 after Phase 5 integration. The focused Phase 5 loader suite passed **3/3**; legacy Phase 5/6 conformance checks passed after migration to the explicit legacy flag. A dedicated Ubuntu/Windows Node 22/24 GitHub Actions run remains pending; macOS is deliberately excluded from that run.
+- **Remaining implementation boundary:** Detailed function-level locked-build eligibility diagnostics (Phase 6), portable WASM/Node runtime tiers and broader platform qualification (Phase 7), and interactive TTY/remember-forget credential UX (Phase 8) remain outstanding.
 
 ## 1. Executive summary
 
@@ -669,7 +670,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 4 — Payload encryption and DEK/key-envelope foundation
 
-**Execution status:** Complete as a cryptographic foundation. The provider API status is accepted as a dependency risk and is not a blocker. Phase 7 still owns full runtime-tier integration; Phase 8 owns user-facing credential UX/export.
+**Execution status:** Complete as a cryptographic foundation. The provider API status is accepted as a dependency risk and is not a blocker. Phase 5 adds a native locked-loader path; Phase 7 still owns portable runtime integration and broader provider qualification; Phase 8 owns interactive credential UX and OS storage.
 
 **Tasks**
 - [x] Generate fresh per-artifact random DEKs, payload nonces, bundle IDs, password salts, and per-recipient ephemeral keys using the OS CSPRNG.
@@ -685,7 +686,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 **Deliverables**
 - [x] Payload encryption and open module: `src/crypto/crypto.js`.
 - [x] Three DEK-recovery modes: symmetric key, Argon2id password, and multi-recipient HPKE.
-- [x] Key generation API returning a 32-byte recovery key separately: `generateRecoveryKey()` / `sealPayloadWithGeneratedKey()`. CLI display/export and credential sourcing remain in Phase 8.
+- [x] Key generation API returning a 32-byte recovery key separately: `generateRecoveryKey()` / `sealPayloadWithGeneratedKey()`. Phase 5 adds CLI key display and environment-based credential input; Phase 8 remains responsible for interactive TTY handling and OS credential storage.
 - [x] Native Node-API provider adapter: `src/crypto/provider_napi.c`.
 - [x] Pinned provider sources and license notices: `vendor/crypto/`.
 - [x] Build script: `scripts/build-crypto-provider.js` and `npm run build:crypto-provider`.
@@ -701,27 +702,36 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 5 — Minimal Cryptographic Loader and packager separation
 
+**Status:** Implemented locally; focused and full local tests pass. Ubuntu/Windows Node 22/24 hosted CI is pending.
+
 **Tasks**
-- Add a dedicated loader template/module.
-- Make packager.js choose standard or minimal loader at one explicit decision point.
-- Route all locked flags to the minimal template.
-- Remove outer metadata decryption, embedded outer keys, outer S-box/stream logic, AST fallback, and plaintext alternatives from locked artifacts.
-- Include only the selected profile's permitted runtime components.
-- Authenticate the entire payload before decompression and VM initialization.
-- Add static-artifact tests for absence of legacy launcher and AST strings/components.
+- [x] Add a dedicated loader template/module (`src/runtime/minimal_crypto_loader.js`).
+- [x] Make packager.js choose standard or minimal loader at one explicit decision point.
+- [x] Route all locked flags (`--key`, `--password`, `--recipients`) to the minimal template.
+- [x] Separate the old proof-only option as `--legacy-key-proof`; it is standard-build-only and is not encryption.
+- [x] Add an authenticated locked-payload framing layer containing the native VM addon and encrypted module-entry manifest (`src/crypto/locked_payload.js`).
+- [x] Remove outer metadata decryption, embedded outer keys, outer S-box/stream logic, zlib, AST fallback, and plaintext alternatives from locked artifacts.
+- [x] Include only the native VM addon and the native crypto provider required to open the envelope. Portable locked tiers are rejected until Phase 7.
+- [x] Authenticate the entire v1 payload before writing/loading the protected VM addon or initializing the VM. The provider addon itself is loaded first because it performs envelope opening; it is not the target VM runtime.
+- [x] Add static-artifact and runtime tests for all three CLI credential modes, wrong credentials, tampered tags, no AST/legacy components, and authentication ordering.
+- [x] Preserve standard non-locked packaging and migrate its legacy proof regression tests to the explicitly named option.
 
 **Deliverables**
-- Minimal loader template.
-- Explicit packaging-path selector.
-- Locked artifact static-inspection tests.
-- Standard-build regression tests.
+- [x] Minimal loader template and explicit packaging-path selector.
+- [x] CLI paths for generated 32-byte symmetric recovery keys, Argon2id passwords, and 1–16 HPKE X25519 recipients.
+- [x] Encrypted native VM payload plus authenticated module-entry manifest.
+- [x] Locked artifact static-inspection and end-to-end tests (`tests/crypto/phase5-loader.test.cjs`).
+- [x] Standard-build legacy regression tests (`tests/vm-conformance/phase5.test.cjs`, `phase6.test.cjs`, and `tests/test_jscloak.mjs`).
+- [x] User/security documentation for credential inputs, platform scope, and cleanup limitations.
 
 **Exit criteria**
-- Every locked mode emits the minimal loader.
-- Non-locked artifacts retain standard behavior.
-- No locked artifact contains AST fallback or an unencrypted executable source path.
-- VM initialization cannot run before AEAD authentication.
+- [x] Every locked mode emits the minimal loader.
+- [x] Non-locked artifacts retain standard behavior; the legacy proof-only mode has an explicit name.
+- [x] No locked artifact contains AST fallback or an unencrypted executable application-source path.
+- [x] Wrong credentials and altered ciphertext fail closed without running the protected VM.
+- [x] VM loading and initialization occur only after complete AEAD authentication.
 
+**Current scope and limitations:** Locked artifacts currently require the native profile and an all-native VM module representation. The loader embeds the native crypto provider in cleartext because it must run to open the envelope; that provider is not the application VM addon. The decrypted application .node is staged in a temporary file for `process.dlopen`; POSIX unlinks it after load, while Windows retries cleanup at process exit on a best-effort basis. Plaintext is available in process memory after authentication. The loader uses environment-based credentials only; TTY prompts and OS credential storage remain Phase 8. v1 has no compression. Portable runtime integration and Node 22/24 cross-platform qualification remain Phase 7 / hosted CI work.
 ### Phase 6 — Strict locked-build compiler integration
 
 **Tasks**
@@ -745,8 +755,8 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 ### Phase 7 — Runtime integration
 
 **Tasks**
-- Integrate native C crypto and loader path.
-- Implement platform-aware secure_zero() and optimized-build tests.
+- Extend native C crypto/loader qualification beyond the Phase 5 implementation.
+- Implement or audit platform-aware secure_zero() and optimized-build tests.
 - Compile the same approved C crypto sources for WASM.
 - Define and audit WASM imports/exports and memory caps.
 - Implement the Node-only JS VM unlock path without homegrown cryptography.
@@ -756,7 +766,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - Ensure all runtime tiers authenticate before VM initialization and follow the same error contract.
 
 **Deliverables**
-- Native loader integration.
+- Broader native loader qualification and hardening.
 - WASM loader integration.
 - Node.js VM fallback integration.
 - Cross-runtime fixtures and test harness.

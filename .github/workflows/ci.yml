@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2022]
+        os: [ubuntu-24.04, windows-2022]
         node: [22.x, 24.x]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -44,13 +44,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang lld binutils gdb
-
-      - name: Install macOS toolchain
-        if: runner.os == 'macOS'
-        run: |
-          brew install llvm lld
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
 
       - name: Install Windows MinGW toolchain
         if: runner.os == 'Windows'
@@ -88,7 +81,7 @@ jobs:
           Write-Output "Prepared Node $($nodeInfo.version) native headers and import library."
 
       - name: Verify native build prerequisites (Linux/macOS)
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           node - <<'NODE'
@@ -110,8 +103,19 @@ jobs:
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
           node -e 'const compiler = require("./src/native_compiler"); const ts = require("./src/ts_loader").getTypeScript(); const includeDir = compiler.findNodeIncludeDir(); const importLibrary = compiler.findNodeImportLibrary(); const cc = compiler.whichSync("gcc") || compiler.whichSync("clang") || compiler.whichSync("cc"); if (!cc) throw new Error("No supported Windows C compiler was found"); if (!compiler.whichSync("clang")) throw new Error("Clang is required by the compiler regression tests"); if (!compiler.whichSync("wasm-ld")) throw new Error("wasm-ld is required for WASM compilation tests"); if (!compiler.whichSync("nm") || !compiler.whichSync("strings")) throw new Error("nm and strings are required by native artifact inspection tests"); if (!compiler.whichSync("objdump")) throw new Error("objdump is required to inspect the PE export table"); console.log(JSON.stringify({ includeDir, importLibrary, compiler: cc, clang: compiler.whichSync("clang"), typescript: ts.version }));'
 
-      - name: Run complete test suite (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Build cryptographic provider (Linux)
+        if: runner.os == 'Linux'
+        run: npm run build:crypto-provider
+
+      - name: Build cryptographic provider (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
+          npm run build:crypto-provider
+
+      - name: Run complete test suite (Ubuntu)
+        if: runner.os == 'Linux'
         run: npm test
 
       - name: Run complete test suite (Windows)
