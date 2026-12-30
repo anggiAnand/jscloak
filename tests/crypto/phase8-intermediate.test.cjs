@@ -130,7 +130,7 @@ test("[PHASE-8/L5] crypto linker flags match platform VM addon hardening and cus
   assert.ok(macos.includes("dynamic_lookup"));
 
   const env = buildEnvironmentForLinker("/opt/llvm/bin/wasm-ld", { PATH: "/usr/bin", MARKER: "yes" });
-  assert.equal(env.PATH, "/opt/llvm/bin:/usr/bin");
+  assert.equal(env.PATH, `/opt/llvm/bin${path.delimiter}/usr/bin`);
   assert.equal(env.MARKER, "yes");
 });
 
