@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–7.2 implemented and locally verified on Arch Linux x86_64 / Node 26.14.0; Phase 7 passed its Ubuntu/Windows Node 22/24 hosted matrix; Phase 7.2 hosted qualification remains pending
+**Status:** Phases 0–7.3 implemented and locally verified on Arch Linux x86_64 / Node 26.14.0; Phase 7 passed Ubuntu/Windows Node 22/24 hosted CI; the expanded Phase 7.3 Ubuntu/Windows/macOS Node 22/24 qualification is pending
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -22,7 +22,7 @@
 - **Phase 6 — Strict locked-build compiler integration implemented.** Locked builds now request strict whole-module compilation directly from the VM compiler. The compiler records unsupported AST constructs and source locations, returns structured per-module eligibility results, and never enters the partial JavaScript rewrite path in strict mode. The packager gate verifies every bundled module has a valid VM entry recorded in the VM image and rejects residual executable source before native compilation or artifact emission. Imported JavaScript and JSON modules are covered. Locked --selective, --vm-only, --skip-vm, @cloak-ast, async generators, and prechecks are rejected; ordinary non-locked selective mode is unchanged. New tests cover fully eligible multi-module projects and ineligible entry/imported modules.
 - **Phase 6 verification:** the focused Phase 5/6 locked-loader suite passed 7/7. Full npm test passed **90/90, 0 failed, 0 skipped** on the Arch Linux x86_64 development machine with Node 26.14.0. Hosted run `52770916268` subsequently passed Ubuntu 24.04 and Windows 2022 on Node 22.x/24.x (4/4 required jobs).
 - **Phase 7 — Runtime integration complete.** Portable locked v2 payloads, freestanding WASM cryptographic helper, native/WASM/JavaScript runtime selection, password/recipient unlocking, and authentication-before-VM initialization are implemented. Hosted run `52778433186` passed the required Ubuntu 24.04 and Windows 2022 jobs on Node 22.x and 24.x (4/4); the optional macOS lane was intentionally skipped.
-- **Phase 7.2 — H1–H3 hardening complete locally.** The WASM provider now derives all operation lengths from normalized typed-array copies and validates each C pointer span against its specific active allocation. `secure_zero.h` uses platform/feature-aware selection, including an Apple and old-glibc volatile fallback. Native and WASM VM stack/try-stack allocators now check overflow and allocation failure, preserve prior allocations on failed growth, bound argument counts, and propagate failures rather than dereferencing null pointers. The three regression tests in `tests/crypto/phase7-hardening.test.cjs` pass; the full suite passes 100/100 with no skips or TODOs on Arch Linux x86_64 / Node 26.14.0. Phase 7.2 hosted Node 22/24 qualification remains pending.
+- **Phase 7.2 — H1–H3 hardening complete locally.** The WASM provider now derives all operation lengths from normalized typed-array copies and validates each C pointer span against its specific active allocation. `secure_zero.h` uses platform/feature-aware selection, including an Apple and old-glibc volatile fallback. Native and WASM VM stack/try-stack allocators now check overflow and allocation failure, preserve prior allocations on failed growth, bound argument counts, and propagate failures rather than dereferencing null pointers. The three regression tests in `tests/crypto/phase7-hardening.test.cjs` pass; the Phase 7.2 full local suite passed 100/100 on Arch Linux x86_64 / Node 26.14.0. Cross-platform test-harness fixes are incorporated in Phase 7.3.
 - **Remaining implementation boundary:** Interactive TTY credential handling, bounded retries, and remember/forget OS credential storage (Phase 8) remain outstanding.
 
 ## 1. Executive summary
@@ -830,6 +830,30 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 **Qualification boundary**
 - [ ] Run the updated source through the required Ubuntu 24.04 and Windows 2022 Node 22.x/24.x hosted matrix. The earlier Phase 7 run `52778433186` qualifies commit `8d31763`, not these Phase 7.2 changes.
 - macOS compile/runtime qualification remains separate; the new H2 regression simulates the Apple preprocessor feature path on the current Linux toolchain but is not a native macOS SDK build.
+
+---
+
+### Phase 7.3 — Prioritized intermediate crypto follow-ups
+
+**Execution status: Implemented locally; expanded Ubuntu/Windows/macOS Node 22/24 hosted qualification pending.**
+
+**Resolved locally**
+- [x] **Ephemeral HPKE sender-key lifecycle:** use the Node operating-system CSPRNG through `crypto.randomBytes()` with exact-length validation; wipe each sender private-key buffer after both successful and failed sealing.
+- [x] **Argon2 adapter parity:** the WASM JavaScript adapter now enforces integer uint32 parameters and the native provider's memory/pass/lane policy before entering C; invalid values are rejected before WASM memory growth.
+- [x] **Total WASM operation memory budget:** preflight aligned input/output ranges plus Argon2 workspace against a 508 MiB arena operation budget under the 512 MiB linear-memory ceiling; over-budget requests fail before any WASM allocation. The 4 MiB margin is reserved for static/runtime overhead.
+- [x] **HPKE negative coverage:** RFC 9180 base-mode coverage now also rejects modified AAD and encapsulated keys; native and WASM paths share the rejection checks. Ephemeral-key cleanup is tested on both success and failure.
+- [x] **Secure-zero boundary:** optimized platform path tests are in place. `SECURITY.md` now states explicitly that JSCloak-owned buffers are wiped on implemented paths, but HACL internal stack temporaries, compiler spills, engine/JIT copies, swap, and crash dumps are outside the guarantee.
+- [x] **Cross-platform test harness:** old-glibc feature simulation is Linux-only because `features.h` is not present in macOS/MinGW SDKs; Windows exercises its native `SecureZeroMemory` branch. Template snippet tests normalize CRLF before source extraction.
+
+**Focused verification**
+- `node --test tests/crypto/phase3-4.test.cjs tests/crypto/phase7-runtime-integration.test.cjs tests/crypto/phase7-hardening.test.cjs` — 28 passed, 0 failed, 0 skipped.
+- `npm test` — 101 passed, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0.
+- The first six-job run `52792943555` passed both Ubuntu jobs but exposed the two cross-platform test-harness defects fixed above. Its Windows/macOS failures are not qualifying results for this revised source.
+
+**Still open**
+- [ ] Updated six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 CI passes on this Phase 7.3 revision.
+- [ ] Provider-internal HACL stack-temporary zeroization remains unproven and requires a separate upstream source audit or a reviewed vendor patch.
+- [ ] Full upstream HACL/Monocypher suites and every HPKE mode/sequence are not covered by the JSCloak-specific vectors.
 
 ---
 

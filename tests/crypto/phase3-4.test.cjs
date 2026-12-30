@@ -145,6 +145,14 @@ test("Phase 4: native provider matches RFC 9180 HPKE Base-mode sequence zero", (
   const badTag = Buffer.from(sealed.ciphertext);
   badTag[badTag.length - 1] ^= 1;
   assert.throws(() => provider.hpkeOpen(sealed.enc, skR, info, aad, badTag), /Authentication failed/);
+
+  const badAad = Buffer.from(aad);
+  badAad[0] ^= 1;
+  assert.throws(() => provider.hpkeOpen(sealed.enc, skR, info, badAad, sealed.ciphertext), /Authentication failed/);
+
+  const badEnc = Buffer.from(sealed.enc);
+  badEnc[0] ^= 1;
+  assert.throws(() => provider.hpkeOpen(badEnc, skR, info, aad, sealed.ciphertext), /Authentication failed/);
 });
 
 test("Phase 4: Monocypher Argon2id matches PHC reference with the same no-extra-fields contract", () => {
@@ -222,6 +230,48 @@ test("Phase 4: HPKE recipient mode supports multiple canonically ordered recipie
     mode: "recipients",
     publicKeys: [pk1, pk1],
   }, provider), /Duplicate recipient/);
+});
+
+
+test("Phase 4: ephemeral HPKE sender keys are wiped on success and failure", () => {
+  const recipientPrivateKey = crypto.randomBytes(32);
+  const recipientPublicKey = provider.x25519Public(recipientPrivateKey);
+  const successEphemeralKeys = [];
+  const successProvider = Object.create(provider);
+  Object.defineProperty(successProvider, "hpkeSeal", {
+    value: (ephemeralPrivateKey, ...args) => {
+      successEphemeralKeys.push(ephemeralPrivateKey);
+      return provider.hpkeSeal(ephemeralPrivateKey, ...args);
+    },
+  });
+  const successEnvelope = sealPayload(payload, {
+    mode: "recipients",
+    publicKeys: [recipientPublicKey],
+  }, successProvider);
+  assert.equal(successEphemeralKeys.length, 1);
+  assert.equal(successEphemeralKeys[0].length, 32);
+  assert.deepEqual(successEphemeralKeys[0], Buffer.alloc(32),
+    "ephemeral sender private key must be wiped after successful HPKE sealing");
+  assert.deepEqual(
+    openPayload(successEnvelope, { mode: "recipients", privateKeys: [recipientPrivateKey] }, provider).plaintext,
+    payload
+  );
+
+  const failedEphemeralKeys = [];
+  const failingProvider = Object.create(provider);
+  Object.defineProperty(failingProvider, "hpkeSeal", {
+    value: (ephemeralPrivateKey) => {
+      failedEphemeralKeys.push(ephemeralPrivateKey);
+      throw new Error("synthetic HPKE provider failure");
+    },
+  });
+  assert.throws(() => sealPayload(payload, {
+    mode: "recipients",
+    publicKeys: [recipientPublicKey],
+  }, failingProvider), /synthetic HPKE provider failure/);
+  assert.equal(failedEphemeralKeys.length, 1);
+  assert.deepEqual(failedEphemeralKeys[0], Buffer.alloc(32),
+    "ephemeral sender private key must be wiped when HPKE sealing fails");
 });
 
 test("Phase 4: credentials and secret keys are copied rather than mutating caller buffers", () => {

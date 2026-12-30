@@ -8,6 +8,50 @@ const TYPED_ARRAY_GETTERS = Object.freeze({
   byteLength: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength").get,
 });
 const MAX_PROVIDER_BYTES = 256 * 1024 * 1024;
+const MAX_ARENA_OPERATION_BYTES = 508 * 1024 * 1024;
+const ARGON2_MAX_MEMORY_KIB = 256 * 1024;
+const ARGON2_MAX_PASSES = 10;
+const ARGON2_MAX_LANES = 16;
+
+function requireUint32Parameter(value, name) {
+  if (typeof value !== "number" || !Number.isInteger(value) ||
+      value < 0 || value > 0xffffffff) {
+    throw new TypeError(name + " must be an unsigned 32-bit integer.");
+  }
+  return value;
+}
+
+function validateArgon2Params(memoryKiB, passes, lanes) {
+  memoryKiB = requireUint32Parameter(memoryKiB, "memoryKiB");
+  passes = requireUint32Parameter(passes, "passes");
+  lanes = requireUint32Parameter(lanes, "lanes");
+  if (lanes < 1 || lanes > ARGON2_MAX_LANES ||
+      passes < 1 || passes > ARGON2_MAX_PASSES ||
+      memoryKiB < 8 * lanes || memoryKiB > ARGON2_MAX_MEMORY_KIB) {
+    throw new RangeError("Argon2id parameters are outside the accepted provider limits.");
+  }
+  return { memoryKiB, passes, lanes };
+}
+
+function estimateOperationArenaBytes(inputLengths, outputLengths, workspaceBytes = 0) {
+  if (!Array.isArray(inputLengths) || !Array.isArray(outputLengths) ||
+      !Number.isSafeInteger(workspaceBytes) || workspaceBytes < 0) {
+    throw new TypeError("WASM operation allocation dimensions are invalid.");
+  }
+  let total = workspaceBytes;
+  for (const length of [...inputLengths, ...outputLengths]) {
+    if (!Number.isSafeInteger(length) || length < 0) {
+      throw new RangeError("WASM operation allocation length is invalid.");
+    }
+    // w_alloc aligns each allocation to 16 bytes and normalizes zero-byte
+    // allocations to one byte. Round each request up independently.
+    total += Math.ceil(Math.max(1, length) / 16) * 16;
+  }
+  if (!Number.isSafeInteger(total) || total > MAX_ARENA_OPERATION_BYTES) {
+    throw new RangeError("WASM cryptographic operation exceeds the total memory budget.");
+  }
+  return total;
+}
 
 const REQUIRED_EXPORTS = Object.freeze([
   "memory", "w_alloc", "w_reset", "w_aead_encrypt", "w_aead_decrypt",
@@ -66,12 +110,23 @@ function createWasmProvider(wasmBytes) {
     return copy;
   }
 
-  function run(inputs, outputLengths, call) {
+  function run(inputs, outputLengths, call, workspaceBytes = 0) {
     const copied = [];
     try {
       for (const item of inputs) copied.push(requireBuffer(item.value, item.name, item.length));
       const outputs = typeof outputLengths === "function" ? outputLengths(copied) : outputLengths;
       if (!Array.isArray(outputs)) throw new TypeError("WASM output lengths must be an array.");
+      for (const outputLength of outputs) {
+        if (!Number.isSafeInteger(outputLength) || outputLength < 1 || outputLength > MAX_PROVIDER_BYTES) {
+          throw new RangeError("WASM cryptographic output length is outside policy.");
+        }
+      }
+      // Keep 4 MiB below the 512 MiB linear-memory ceiling for static data,
+      // runtime stack, alignment slack, and allocator metadata. Argon2's work
+      // area is included even though the C export allocates it internally.
+      const operationBytes = estimateOperationArenaBytes(
+        copied.map((input) => input.length), outputs, workspaceBytes
+      );
       const pointers = [];
       for (const input of copied) {
         const pointer = api.w_alloc(input.length);
@@ -80,9 +135,6 @@ function createWasmProvider(wasmBytes) {
       }
       const outputPointers = [];
       for (const outputLength of outputs) {
-        if (!Number.isSafeInteger(outputLength) || outputLength < 1 || outputLength > 256 * 1024 * 1024) {
-          throw new RangeError("WASM cryptographic output length is outside policy.");
-        }
         const pointer = api.w_alloc(outputLength);
         if (!pointer) throw new Error("WASM cryptographic provider memory limit exceeded.");
         outputPointers.push(pointer);
@@ -134,12 +186,15 @@ function createWasmProvider(wasmBytes) {
       return output;
     },
     argon2id(password, salt, memoryKiB, passes, lanes) {
+      const params = validateArgon2Params(memoryKiB, passes, lanes);
+      const workspaceBytes = params.memoryKiB * 1024;
       const [output] = run([
         { value: password, name: "password" },
         { value: salt, name: "salt", length: 16 },
       ], [32], (p, o, input) => api.w_argon2id(
-        p[0], input[0].length, p[1], 16, memoryKiB, passes, lanes, o[0]
-      ));
+        p[0], input[0].length, p[1], 16,
+        params.memoryKiB, params.passes, params.lanes, o[0]
+      ), workspaceBytes);
       return output;
     },
     hpkeSeal(ephemeralPrivateKey, recipientPublicKey, info, aad, plaintext) {
@@ -186,9 +241,15 @@ function createWasmProvider(wasmBytes) {
         exports: WebAssembly.Module.exports(module).map((entry) => entry.name),
         memoryBytes: api.memory.buffer.byteLength,
         maximumMemoryBytes: 512 * 1024 * 1024,
+        maximumOperationArenaBytes: MAX_ARENA_OPERATION_BYTES,
       });
     },
   });
 }
 
-module.exports = { createWasmProvider, REQUIRED_EXPORTS };
+module.exports = {
+  createWasmProvider,
+  REQUIRED_EXPORTS,
+  MAX_ARENA_OPERATION_BYTES,
+  estimateOperationArenaBytes,
+};
