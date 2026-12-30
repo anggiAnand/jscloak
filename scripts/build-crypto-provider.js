@@ -73,7 +73,11 @@ function buildArgs(compiler, outputPath) {
   if (process.platform === "darwin") {
     args.push("-bundle", "-undefined", "dynamic_lookup", "-Wl,-dead_strip");
   } else if (process.platform === "win32") {
-    args.push("-shared");
+    // Each HACL translation unit exposes several unrelated digest variants.
+    // With -ffunction-sections, REF removes unused COMDAT functions so this
+    // Windows link has the same narrow SHA-256 dependency closure as ELF
+    // --gc-sections and does not require unused SHA-1/BLAKE2 implementations.
+    args.push("-shared", "-Wl,/OPT:REF");
     const nodeLibCandidates = [
       process.env.NODE_LIB_FILE,
       process.env.NODE_LIB_DIR ? path.join(process.env.NODE_LIB_DIR, "node.lib") : null,
