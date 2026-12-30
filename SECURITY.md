@@ -85,9 +85,9 @@ The lifecycle tests cover selected recursion, re-entry, cleanup, and concurrent 
 
 ## 7. Cross-platform validation
 
-A previous hosted run, [52545041331](https://github.com/anggiAnand/jscloak/actions/runs/52545041331), passed the complete suite on Ubuntu 24.04 with Node.js 22 and 24, Windows 2022 with Node.js 22 and 24, and macOS 26 with Node.js 24. The macOS 26 / Node.js 22 job was cancelled before execution and is not a passing result.
+The complete hosted matrix passed in [run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620) on commit `28f26cd`: Ubuntu 24.04, macOS 26, and Windows 2022 each passed on Node.js 22.x and 24.x (six of six jobs). The previously unexecuted macOS 26 / Node.js 22 job completed successfully in this run.
 
-Those results apply only to the revision tested by that run; they do not validate later commits. Every subsequent revision must pass its own hosted matrix before being described as cross-platform validated. Local Linux regression evidence and platform-specific skips must not be represented as runtime validation on other operating systems.
+This validates execution of the complete build/test suite on the stated CI matrix and revision; it is not a guarantee for every operating-system release, toolchain, or runtime configuration. Some platform-specific integration fixtures remain intentionally scoped: for example, the positive anti-debug signal tests use Linux `LD_PRELOAD`. Future changes require their own hosted evidence before inheriting this validation claim.
 
 ## 8. Implementation and verification references
 
