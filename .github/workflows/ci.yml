@@ -8,6 +8,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Run the optional macOS 26 qualification lane
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -124,3 +130,63 @@ jobs:
         run: |
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
           npm test
+
+  test-macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos
+    name: macos-26 / Node ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.x, 24.x]
+    runs-on: macos-26
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install TypeScript peer dependency for integration fixtures
+        run: npm install --no-save --no-package-lock typescript@5.9.3
+
+      - name: Add the pinned LLVM 20 toolchain to PATH
+        shell: bash
+        run: |
+          llvm_bin="$(brew --prefix llvm@20)/bin"
+          test -x "$llvm_bin/clang"
+          test -x "$llvm_bin/wasm-ld"
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+          echo "Using LLVM from $llvm_bin"
+
+      - name: Verify native build prerequisites (macOS)
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const compiler = require('./src/native_compiler');
+          const ts = require('./src/ts_loader').getTypeScript();
+          const includeDir = compiler.findNodeIncludeDir();
+          const cc = compiler.whichSync('clang') || compiler.whichSync('cc');
+          if (!cc) throw new Error('No supported macOS C compiler was found');
+          if (!compiler.whichSync('wasm-ld')) throw new Error('wasm-ld is required for WASM compilation tests');
+          if (!compiler.whichSync('nm') || !compiler.whichSync('strings')) {
+            throw new Error('nm and strings are required by native artifact inspection tests');
+          }
+          console.log(JSON.stringify({
+            platform: process.platform,
+            arch: process.arch,
+            includeDir,
+            compiler: cc,
+            wasmLd: compiler.whichSync('wasm-ld'),
+            typescript: ts.version
+          }));
+          NODE
+
+      - name: Build cryptographic provider (macOS)
+        run: npm run build:crypto-provider
+
+      - name: Run complete test suite (macOS)
+        run: npm test
