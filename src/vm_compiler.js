@@ -148,11 +148,21 @@ function collectPatternNames(ts, pat, out) {
 function collectFnVarAndInnerFns(ts, stmts) {
   const vars = new Set();
   const innerFnDecls = [];
+  const unsupportedNodes = [];
   let hasUnsupported = false;
 
+  function markUnsupported(node, reason) {
+    hasUnsupported = true;
+    unsupportedNodes.push({ node, reason });
+  }
+
   function scan(node, inBlock) {
-    if (ts.isWithStatement(node) || ts.isLabeledStatement(node)) {
-      hasUnsupported = true;
+    if (ts.isWithStatement(node)) {
+      markUnsupported(node, "with statements are outside the VM bytecode subset");
+      return;
+    }
+    if (ts.isLabeledStatement(node)) {
+      markUnsupported(node, "labeled statements are outside the VM bytecode subset");
       return;
     }
     if (
@@ -160,12 +170,16 @@ function collectFnVarAndInnerFns(ts, stmts) {
       ts.isIdentifier(node.expression) &&
       node.expression.text === "eval"
     ) {
-      hasUnsupported = true;
+      markUnsupported(node, "direct eval calls are outside the VM bytecode subset");
       return;
     }
     if (ts.isFunctionDeclaration(node)) {
-      if (node.asteriskToken || (node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword))) {
-        hasUnsupported = true;
+      if (node.asteriskToken) {
+        markUnsupported(node, "generator function declarations are outside the VM bytecode subset");
+        return;
+      }
+      if (node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) {
+        markUnsupported(node, "async function declarations are outside the VM bytecode subset");
         return;
       }
       if (node.name) {
@@ -175,13 +189,15 @@ function collectFnVarAndInnerFns(ts, stmts) {
       return;
     }
     if (ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
-      if (node.asteriskToken || (node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword))) {
-        hasUnsupported = true;
+      if (node.asteriskToken) {
+        markUnsupported(node, "generator function expressions are outside the VM bytecode subset");
+      } else if (node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) {
+        markUnsupported(node, "async function expressions are outside the VM bytecode subset");
       }
       return;
     }
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
-      hasUnsupported = true;
+      markUnsupported(node, "class declarations/expressions are outside the VM bytecode subset");
       return;
     }
     if (ts.isVariableDeclarationList(node)) {
@@ -202,7 +218,7 @@ function collectFnVarAndInnerFns(ts, stmts) {
   }
 
   for (const s of stmts) scan(s, false);
-  return { vars, innerFnDecls, hasUnsupported };
+  return { vars, innerFnDecls, hasUnsupported, unsupportedNodes };
 }
 
 function hasUseStrictDirective(ts, stmts) {
@@ -222,12 +238,43 @@ class BytecodeUnitCompiler {
     this.opcodes = opcodes;
     this.constPool = constPool;
     this.functions = compiledFunctions;
+    this.lastFailure = null;
+  }
+
+  recordFailure(functionName, node, reason) {
+    if (this.lastFailure) return;
+    let line = null;
+    let column = null;
+    try {
+      const sourceFile = node && typeof node.getSourceFile === "function"
+        ? node.getSourceFile()
+        : null;
+      if (sourceFile && node && typeof node.getStart === "function") {
+        const position = node.getStart(sourceFile);
+        const location = sourceFile.getLineAndCharacterOfPosition(position);
+        line = location.line + 1;
+        column = location.character + 1;
+      }
+    } catch {
+      // Diagnostic location is best-effort only.
+    }
+    this.lastFailure = {
+      functionName: functionName || "<anonymous function>",
+      reason: reason || "construct is not supported by the VM bytecode compiler",
+      line,
+      column,
+    };
   }
 
   compileFunction(paramNames, bodyStmts, parentScopeChain, selfName = null, compileOpts = {}) {
     const ts = this.ts;
+    const functionName = compileOpts.functionName || "<anonymous function>";
     const scan = collectFnVarAndInnerFns(ts, bodyStmts);
-    if (scan.hasUnsupported) return null;
+    if (scan.hasUnsupported) {
+      const unsupported = scan.unsupportedNodes[0];
+      this.recordFailure(functionName, unsupported && unsupported.node, unsupported && unsupported.reason);
+      return null;
+    }
 
     const isStrict = Boolean(compileOpts.isStrict) || hasUseStrictDirective(ts, bodyStmts);
     const ctxBindings = Array.isArray(compileOpts.ctxBindings) ? compileOpts.ctxBindings : [];
@@ -338,7 +385,18 @@ class BytecodeUnitCompiler {
         ts.isFunctionExpression(fnNode) && fnNode.name && ts.isIdentifier(fnNode.name)
           ? fnNode.name.text
           : null;
-      return this.compileFunction(pNames, stmts, scopeChain, sName, { isStrict });
+      let nestedName = fnNode.name && ts.isIdentifier(fnNode.name)
+        ? fnNode.name.text
+        : null;
+      if (!nestedName && fnNode.parent && ts.isVariableDeclaration(fnNode.parent) &&
+          ts.isIdentifier(fnNode.parent.name)) {
+        nestedName = fnNode.parent.name.text;
+      }
+      if (!nestedName) nestedName = "<anonymous nested function>";
+      return this.compileFunction(pNames, stmts, scopeChain, sName, {
+        isStrict,
+        functionName: nestedName,
+      });
     };
 
     // Bind named FunctionExpression self-reference into its local slot so inner closures capture it
@@ -1311,7 +1369,14 @@ class BytecodeUnitCompiler {
     };
 
     for (const s of bodyStmts) {
-      if (!compileStmt(s)) return null;
+      if (!compileStmt(s)) {
+        this.recordFailure(
+          functionName,
+          s,
+          `unsupported ${ts.SyntaxKind[s.kind] || "syntax"} statement or expression in the VM bytecode compiler`
+        );
+        return null;
+      }
     }
 
     // Default implicit return undefined
@@ -1414,12 +1479,43 @@ function compileBundleToVM(modules, options = {}) {
   const selectiveMode = Boolean(options.selective);
   const vmOnlySet = new Set(options.vmOnly || []);
   const skipVmSet = new Set(options.skipVm || []);
+  const strictWholeModule = Boolean(options.strictWholeModule);
+  if (strictWholeModule && (selectiveMode || vmOnlySet.size > 0 || skipVmSet.size > 0)) {
+    const requested = [
+      selectiveMode ? "--selective" : null,
+      vmOnlySet.size > 0 ? "--vm-only" : null,
+      skipVmSet.size > 0 ? "--skip-vm" : null,
+    ].filter(Boolean);
+    throw new Error(
+      "Strict VM-only compilation does not permit partial VM selection (" +
+      requested.join(", ") + ")."
+    );
+  }
   const targetContext = String(options.targetContext || "cjs").toLowerCase();
   if (!VALID_TARGET_CONTEXTS.has(targetContext)) {
     throw new Error(
       `Invalid targetContext '${options.targetContext}'; expected one of: ${[...VALID_TARGET_CONTEXTS].join(", ")}`
     );
   }
+
+  const ineligibleModule = (mod, failure) => {
+    skippedModules.push(mod.relPath);
+    const originalName = (name) => {
+      if (!name || name === "<module entry>" || name.startsWith("<")) return name;
+      return (mod.origNameMap && mod.origNameMap.get(name)) || name;
+    };
+    return {
+      ...mod,
+      vmEntryFnId: null,
+      vmEligibility: {
+        eligible: false,
+        functionName: originalName(failure.functionName || "<module entry>"),
+        reason: failure.reason || "module entry could not be represented as one complete VM function",
+        line: failure.line || null,
+        column: failure.column || null,
+      },
+    };
+  };
 
   const outModules = modules.map((mod) => {
     const useWholeModuleVM =
@@ -1429,22 +1525,61 @@ function compileBundleToVM(modules, options = {}) {
       skipVmSet.size === 0 &&
       vmOnlySet.size === 0;
 
+    if (strictWholeModule && !useWholeModuleVM) {
+      if (mod.hasAsyncGenerator) {
+        return ineligibleModule(mod, {
+          functionName: "<module entry>",
+          reason: "module contains an async generator, which the native VM profile cannot represent",
+        });
+      }
+      if (mod.astTagged.size > 0) {
+        const tagged = [...mod.astTagged]
+          .map((name) => (mod.origNameMap && mod.origNameMap.get(name)) || name)
+          .sort();
+        return ineligibleModule(mod, {
+          functionName: tagged.join(", "),
+          reason: "function(s) explicitly marked @cloak-ast would remain outside the VM",
+        });
+      }
+      return ineligibleModule(mod, {
+        functionName: "<module entry>",
+        reason: "module was routed to partial compilation instead of a complete VM entry",
+      });
+    }
+
     if (useWholeModuleVM) {
       const src = mod.isJson ? mod.loweredSource : mod.renamedSource;
       const sfName = mod.isJson ? `${mod.filePath}.js` : mod.filePath;
       const sf = ts.createSourceFile(sfName, src, ts.ScriptTarget.Latest, true);
       const stmts = [...sf.statements];
       const modStrict = hasUseStrictDirective(ts, stmts);
+      unitCompiler.lastFailure = null;
       const fnIdx = unitCompiler.compileFunction(
         ["exports", "__jsc_req", "module", "__filename", "__dirname"],
         stmts,
         [],
         null,
-        { isStrict: modStrict }
+        { isStrict: modStrict, functionName: "<module entry>" }
       );
       if (fnIdx !== null) {
         vmModules.push(mod.id);
-        return { ...mod, vmEntryFnId: fnIdx };
+        return {
+          ...mod,
+          vmEntryFnId: fnIdx,
+          ...(strictWholeModule ? { vmEligibility: { eligible: true } } : {}),
+        };
+      }
+      if (strictWholeModule) {
+        const failure = unitCompiler.lastFailure || {
+          functionName: "<module entry>",
+          reason: "module entry contains a construct not supported by the VM bytecode compiler",
+        };
+        return ineligibleModule(mod, {
+          ...failure,
+          reason: mod.isJson
+            ? "JSON module wrapper could not be represented completely in the VM: " + failure.reason
+            : failure.reason,
+        });
       }
     }
 
@@ -1520,7 +1655,7 @@ function compileBundleToVM(modules, options = {}) {
         [...fnNode.body.statements],
         [],
         null,
-        { isStrict: modStrict, ctxBindings: analysis.usedBindings }
+        { isStrict: modStrict, ctxBindings: analysis.usedBindings, functionName: origName }
       );
       if (fnIdx === null) {
         if (explicitlyWanted) {
