@@ -327,12 +327,29 @@ test("Phase 4: empty AAD and HPKE info are valid byte strings", () => {
   );
 });
 
-test("Phase 3: oversized Uint8Array is rejected before making a Buffer copy", () => {
-  class OversizedView extends Uint8Array {
-    get byteLength() {
-      return envelope.MAX_PAYLOAD_BYTES + envelope.MAX_HEADER_BYTES + envelope.AEAD_TAG_BYTES + 1;
+test("Phase 3: genuine Uint8Array bounds are enforced before Buffer wrapping or copying", () => {
+  const input = new Uint8Array(128);
+  const originalFrom = Buffer.from;
+  let bufferViewCreated = false;
+  let copyAttempted = false;
+
+  Buffer.from = function (value, ...args) {
+    if (args.length === 2 && value instanceof ArrayBuffer) bufferViewCreated = true;
+    if (args.length === 0 && ArrayBuffer.isView(value) && !Buffer.isBuffer(value)) {
+      copyAttempted = true;
+      throw new Error("unexpected Uint8Array copy");
     }
+    return Reflect.apply(originalFrom, Buffer, [value, ...args]);
+  };
+
+  try {
+    assert.throws(
+      () => envelope.toEnvelopeBuffer(input, input.byteLength - 1),
+      envelope.EnvelopeFormatError
+    );
+    assert.equal(bufferViewCreated, false, "oversized input must be rejected before Buffer view creation");
+    assert.equal(copyAttempted, false, "oversized input must be rejected before Buffer copying");
+  } finally {
+    Buffer.from = originalFrom;
   }
-  const input = new OversizedView(0);
-  assert.throws(() => envelope.parseEnvelope(input), envelope.EnvelopeFormatError);
 });
