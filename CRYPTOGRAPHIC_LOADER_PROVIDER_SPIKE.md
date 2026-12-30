@@ -1,0 +1,224 @@
+# Cryptographic Loader: Phase 2 Provider Spike
+
+**Status:** Prototype evidence complete; provider strategy remains provisional and is not approved for unconditional product integration.
+**Date:** 2026-12-30
+**Branch:** `experimental/crypto-loader`
+
+No JSCloak source behavior was changed during this spike. All cloned provider sources, test harnesses, object files, native binaries, and WASM modules remain outside the repository under `/tmp/jscloak-crypto-audit/`.
+
+## 1. Decision summary
+
+The smallest tested composition is currently:
+
+| Responsibility | Candidate | Verified result | Disposition |
+|---|---|---|---|
+| Payload AEAD: ChaCha20-Poly1305 | HACL Packages | RFC 8439 vector passes in native C and freestanding WASM; modified-AAD authentication fails without writing output | Provisional |
+| Recipient wrapping: RFC 9180 HPKE Base mode | HACL Packages | RFC 9180 Appendix A.2.1 setup, exact ciphertext, open, and modified-AAD/tag rejection pass in native C and WASM | Provisional; API maturity is a blocker |
+| Password KEK derivation: Argon2id | Monocypher | RFC 9106 Section 5.3 vector passes; current upstream commit also passes a 64 MiB full-digest native/WASM parity test | Provisional |
+| Independent Argon2id oracle | PHC reference implementation | Same RFC 9106 vector output as Monocypher | Test oracle only |
+| Node-only VM tier | Node `node:crypto` plus the shared C/WASM path | Node 26 RFC 9180 Appendix A.2.1 AEAD vector and modified-tag rejection pass | Node 22/24 remain unverified |
+
+This split avoids implementing a JSCloak-specific HPKE construction. Monocypher provides the tested Argon2id implementation; HACL Packages exposes the required RFC 9180 suite. Neither should be treated as a single provider that covers the complete design.
+
+**The provider decision is provisional.** The official HACL Packages documentation explicitly states that the HPKE API is experimental and subject to change. Passing test vectors validates the tested revision's behavior; it does not establish a stable support commitment. Do not vendor HACL for Phase 4 until that risk is resolved or a maintained replacement is selected.
+
+## 2. Exact revisions and licenses
+
+### 2.1 HACL Packages
+
+- Repository: [cryspen/hacl-packages](https://github.com/cryspen/hacl-packages)
+- Tested revision: `05c3d8fb321ed65e3db3a6a8b853019e86fb40a2` (2024-09-30).
+- HPKE API header: `include/Hacl_HPKE_Curve51_CP32_SHA256.h`.
+- Used API: `setupBaseS`, `setupBaseR`, `sealBase`, and `openBase`.
+- Selected suite: X25519 / HKDF-SHA256 / ChaCha20-Poly1305.
+- Top-level license: MIT. Karamel support headers include Apache-2.0 notices. Preserve every applicable notice for the exact source/dependency subset compiled into JSCloak.
+
+The official [HACL Packages HPKE documentation](https://cryspen.com/hacl-packages/c/main/hacl/hpke/index.html) marks the API as experimental and subject to change. Treat this as a real API-stability and maintenance qualification, not a cosmetic warning.
+
+The local native Release build produced `build/Release/libhacl_static.a` (1,840,508 bytes) and `libhacl.so` (1,549,568 bytes). The full upstream `./mach build --test` did not complete: its bundled GoogleTest CMake project declares a minimum CMake version rejected by CMake 4.5.1. Setting `CMAKE_POLICY_VERSION_MINIMUM=3.5` allowed the release library build, but did not make the upstream test suite pass. The RFC tests below are separately authored local harnesses.
+
+### 2.2 Monocypher
+
+- Repository: [LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher)
+- Tested upstream revision: `00264d3760640524f3a542d5f14d514169ac4471`, dated 2026-12-21.
+- Commit subject: “Fix low vuln: password derived data leak in Argon2”.
+- Tested release baseline: 4.0.3, commit `ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f`, dated 2026-06-15.
+- Relevant API: `crypto_argon2()`, `CRYPTO_ARGON2_ID`, and `crypto_wipe()`.
+- License: dual-licensed BSD-2-Clause or CC0-1.0. BSD-2-Clause is a practical choice for predictable redistribution; retain the required copyright and license notice.
+
+The December 21 upstream fix addresses an Argon2 work-area wiping issue for work areas larger than 32 GiB. That limit is far above the 64 MiB prototype profile, but the fix is still relevant to the library's password-derived-data handling. The tested upstream revision is a commit rather than a newer published release tag. A fresh remote check on 2026-12-30 confirmed that upstream master still resolves to this exact SHA. Pin the exact reviewed revision; do not track a moving branch in production. Revisit this choice when a reviewed release containing the fix is available.
+
+Monocypher's Argon2 API takes the work area from the caller and accepts algorithm, block count, pass count, and lane count. Its implementation is single-threaded even when multiple lanes are specified. The caller must validate block-to-byte arithmetic before allocation, enforce strict upper KDF bounds before processing untrusted envelope metadata, and wipe caller-owned buffers on all exit paths.
+
+### 2.3 PHC reference implementation
+
+- Repository: [P-H-C/phc-winner-argon2](https://github.com/P-H-C/phc-winner-argon2)
+- Tested revision: `f57e61e19229e23c4445b85494dbf7c07de721cb` (2021-06-25).
+- License: Apache-2.0 or CC0-1.0.
+- Disposition: test oracle only.
+
+In [issue #378](https://github.com/P-H-C/phc-winner-argon2/issues/378), the maintainer described the repository as not maintained and its design/API as frozen. It is useful as an independent reference implementation, but it is not recommended as a new JSCloak runtime dependency.
+
+## 3. Conformance and prototype evidence
+
+All tests were run on one Arch Linux x86_64 host. Native results are local C builds; portable results are Clang `wasm32` modules instantiated through Node 26.14.0. These results demonstrate vector conformance and local portability, not cross-platform certification.
+
+### 3.1 HACL standalone ChaCha20-Poly1305: RFC 8439
+
+The direct `Hacl_AEAD_Chacha20Poly1305_encrypt()` and `decrypt()` API was tested independently of HPKE.
+
+- Native C encryption: ciphertext and 16-byte tag match the RFC 8439 vector.
+- Native C decryption: recovered the original plaintext.
+- Native C modified-AAD test: returned authentication failure and left the caller's sentinel-filled output buffer unchanged.
+- Freestanding WASM: the same encryption/decryption vector passed; modified AAD returned failure and the output buffer remained unchanged.
+- WASM module size: **10,147 bytes**.
+- WASM imports: **none**.
+
+### 3.2 HACL HPKE: RFC 9180 Appendix A.2.1
+
+The tested HPKE Base-mode suite is DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, and ChaCha20Poly1305. Tests exercised the RFC's first message (sequence number zero).
+
+**Native C: PASS**
+
+- Sender setup encapsulated key matches the RFC vector:
+  `1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a`.
+- Derived AEAD key matches:
+  `ad2744de8e17f4ebba575b3f5f5a8fa1f69c2a07f6e7500bc60ca6e3e3ec1c91`.
+- Base nonce matches:
+  `5c4d98150661b848853b547f`.
+- Exporter secret matches:
+  `a3b010d4994892feb11e7a74b2921922`.
+- Sender and receiver setup contexts agree.
+- `sealBase()` produces the RFC ciphertext byte-for-byte:
+  `1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28`.
+- `openBase()` recovers the original plaintext.
+- Changing AAD returns authentication failure.
+- A separate negative test changing the final authentication-tag byte also returns failure.
+
+**Freestanding WASM: PASS**
+
+- The WASM test reproduces setup, seal, and open using the same RFC vector.
+- Modified AAD is rejected.
+- A separate full seal/open test rejects a modified authentication tag.
+- The AAD-test module is **44,527 bytes**; the tag-test module is **56,937 bytes**.
+- Both modules have **no imports**.
+
+The WASM source subset was built using Clang `--target=wasm32` and `-nostdlib` with a local test-only runtime shim. The shim provided memory routines, a bounded test allocator, trap-on-exit behavior, and a compiler-runtime multiplication helper required by the installed freestanding target. It is not a production allocator or finalized runtime dependency. No Emscripten or WASI runtime was used.
+
+**Authentication ordering:** in the audited HACL revision, `Hacl_AEAD_Chacha20Poly1305_decrypt()` computes and compares the Poly1305 tag before invoking ChaCha20 to write plaintext into the output buffer. `openBase()` propagates failure as a nonzero status. The caller must still check that status before using the output buffer. Re-audit this source ordering if the provider or revision changes.
+
+### 3.3 Monocypher Argon2id: RFC 9106 Section 5.3
+
+The published Argon2id v1.3 vector uses:
+
+- Memory: 32 blocks (32 KiB).
+- Passes: 3.
+- Lanes: 4.
+- Password: 32 bytes of `0x01`.
+- Salt: 16 bytes of `0x02`.
+- Secret: 8 bytes of `0x03`.
+- Associated data: 12 bytes of `0x04`.
+- Output: 32 bytes.
+
+Expected output:
+`0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659`.
+
+Results:
+
+- Monocypher 4.0.3 native C: **PASS**.
+- Monocypher 4.0.3 freestanding WASM: **PASS**.
+- Monocypher upstream commit `00264d3` native C: **PASS**.
+- Monocypher upstream commit `00264d3` freestanding WASM: **PASS**; module size **18,534 bytes**, no imports.
+- PHC reference native C: **PASS**.
+- PHC reference freestanding WASM: **PASS**; module size **12,698 bytes**, no imports.
+- Monocypher and PHC produce byte-for-byte identical output for the vector, including the secret and associated-data inputs.
+
+This is a cross-implementation check of the RFC vector, not a substitute for the complete upstream test suites.
+
+### 3.4 Argon2id 64 MiB profile
+
+The prototype also exercised the RFC 9106 memory-constrained profile: Argon2id v1.3, 65,536 KiB, three passes, four lanes, a 128-bit salt, and a 256-bit output tag. RFC 9106 describes this as its **second recommended option** for memory-constrained environments, not its first general-purpose recommendation.
+
+For reproducibility, the profile measurement used password `jscloak-argon2id-profile-benchmark` and salt bytes `A0` through `AF`. Native Monocypher upstream commit `00264d3` produced:
+
+`9772fb83ce6980ad6598689d0dbf9dd68b97b7bcf43611b10a07dea2b028a562`.
+
+| Target | Result | Elapsed | Memory evidence |
+|---|---|---:|---:|
+| Native C, Monocypher `00264d3` | PASS; 32-byte digest above | 0.130–0.133 s | 67,108,864-byte caller-owned work area |
+| Freestanding WASM, Monocypher `00264d3` | PASS; full 32-byte digest comparison | 0.195–0.203 s | 68,222,976-byte linear memory |
+
+The full-digest WASM module was **18,520 bytes** and had no imports. These are single-run measurements on one machine, not expected runtimes or final memory caps. Total WASM/process memory must include the loader, VM, payload, stack, allocator, and other data—not only Argon2's work area.
+
+### 3.5 Node.js AEAD API
+
+Node `v26.14.0` with OpenSSL `4.1.1` passed the ChaCha20-Poly1305 encryption/decryption vector from RFC 8439 through `node:crypto`:
+
+- Ciphertext and 16-byte tag matched the vector.
+- Decryption recovered the original plaintext.
+- Modified AAD was rejected.
+
+This is an AEAD API result only; it does not establish a complete JavaScript HPKE implementation. Node 22 and Node 24 were not installed on the local machine and must be tested in the repository's CI matrix before the Node-only tier is considered supported.
+
+## 4. Build and environment limitations
+
+- HACL native Release library build succeeded after setting `CMAKE_POLICY_VERSION_MINIMUM=3.5`.
+- HACL's full upstream `./mach build --test` did not complete because its bundled GoogleTest CMake minimum-version declaration is rejected by CMake 4.5.1. The manual provider KATs are not a substitute for that suite.
+- The WASM tests used Clang/LLD and test-only freestanding support code. They did not use Emscripten or WASI.
+- The generated test modules had no imports. This does not yet prove the final runtime can provide entropy, memory, wiping, or other facilities safely; those boundaries must be deliberately designed.
+- Local Node version: 26.14.0. Local Node 22/24, Windows 2022, and macOS 26 provider builds remain untested.
+
+## 5. Security and maintainability review
+
+### 5.1 Provisional composition
+
+The working prototype boundary is:
+
+- HACL Packages: X25519, HKDF-SHA256, ChaCha20-Poly1305, and RFC 9180 HPKE Base-mode.
+- Monocypher: Argon2id and its caller-buffer wiping helper.
+- PHC reference: test oracle only.
+- Node: use standard APIs only when their output contract matches the same vectors; do not introduce a separate homegrown HPKE implementation.
+
+### 5.2 Required gates before Phase 4
+
+1. **HACL API maturity:** the official documentation says its HPKE API is experimental and subject to change. Establish a support/release path and pin a reviewed interface, or choose a maintained replacement.
+2. **HACL package maintenance:** the audited package revision is dated 2024-09-30. Activity in the broader HACL* project must not be treated as proof that this C package/API is maintained.
+3. **Target-platform builds:** compile and test the chosen native source subset on Windows 2022 and macOS 26 as well as Linux.
+4. **Node compatibility:** test Node 22 and 24 with the crypto helper and its memory constraints. Node 26 is the only locally tested Node release.
+5. **Ephemeral HPKE key generation:** `sealBase()` accepts the ephemeral sender private key as an input. JSCloak must generate it from an operating-system CSPRNG, check lengths and return status, and wipe mutable caller-owned key buffers after use.
+6. **Provider internal temporaries:** source inspection does not establish that every HACL stack temporary is zeroized before return. Review generated code and provider lifetime behavior; wiping JSCloak-owned buffers does not wipe third-party stack temporaries.
+7. **Authentication boundary:** preserve the rule that no VM code consumes plaintext unless AEAD authentication succeeded. Keep negative tests for modified AAD and tag and re-audit after provider updates.
+8. **Argon2 bounds:** validate KDF metadata before allocation; check multiplication/rounding overflow; set strict memory and time caps; define failure behavior for allocation/OOM.
+9. **WASM memory budget:** the full-digest 64 MiB test used 68,222,976 bytes of linear memory. Budget this alongside the loader, VM, payload, stack, and any runtime allocations.
+10. **Secure-zero behavior:** verify JSCloak-owned native buffers with platform-specific secure-zero functions under optimized build settings. Do not promise removal of engine copies, JIT temporaries, stack spills, swap, or crash dumps.
+11. **Dependency and license closure:** compile only the source subset required, track HACL MIT and Karamel Apache-2.0 notices, and choose a Monocypher license explicitly.
+12. **Full test coverage:** the tests cover concrete RFC vector cases, not all HPKE modes, every sequence progression, all APIs, or the complete upstream test suites. Expand coverage based on the actual API surface used by JSCloak.
+
+### 5.3 Residual risk and disposition
+
+The prototype demonstrates that a standards-based HPKE construction and Argon2id can be built and tested in native C and a freestanding WASM environment, with independent published-vector checks. It is sufficient evidence to proceed with provider-independent envelope design in Phase 3.
+
+It is **not** enough to lock the provider dependencies for Phase 4. HACL's experimental API status, the older package revision, untested Windows/macOS and Node 22/24 matrix, internal zeroization review, and final KDF/WASM resource caps remain explicit gates.
+
+## 6. Reproduction inventory
+
+All local prototype assets remain under `/tmp/jscloak-crypto-audit/` and are not committed to JSCloak.
+
+Key harnesses include:
+
+- `hacl_aead_rfc8439.c` and `hacl_aead_wasm_kat.c` — standalone HACL RFC 8439 AEAD vector and modified-AAD negative test.
+- `hacl_hpke_seal_open_kat.c` and `hacl_hpke_wasm_full_kat.c` — HACL RFC 9180 setup/seal/open and modified-AAD tests.
+- `hacl_hpke_full_rfc9180.c` — separate full seal/open/modified-tag test.
+- `mono_argon2id_kat.c` and `mono_argon2id_wasm_kat.c` — Argon2id RFC 9106 vector.
+- `mono_argon2id_64m_bench.c` and `mono_argon2id_64m_wasm_full.c` — current-upstream 64 MiB native/WASM digest parity tests.
+- `phc_argon2id_kat.c` and `phc_argon2id_wasm_kat.c` — independent PHC reference vector.
+- Node inline test — RFC 9180 Appendix A.2.1 AEAD vector with modified-tag rejection.
+
+No provider source, native object, WASM module, or temporary test binary was copied into the JSCloak repository.
+
+## 7. Standards and API references
+
+- [RFC 8439 — ChaCha20 and Poly1305 for IETF Protocols](https://www.rfc-editor.org/rfc/rfc8439)
+- [RFC 9180 — Hybrid Public Key Encryption](https://www.rfc-editor.org/rfc/rfc9180)
+- [RFC 9106 — Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications](https://www.rfc-editor.org/rfc/rfc9106)
+- [Node.js Crypto API](https://nodejs.org/api/crypto.html)
