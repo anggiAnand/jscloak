@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–5 implemented; Phase 2 provider evidence recorded; Phase 5 native Minimal Cryptographic Loader is complete locally, with Ubuntu/Windows Node 22/24 hosted CI qualification pending
+**Status:** Phases 0–6 implemented and locally verified; Phase 5 native Minimal Cryptographic Loader passed Ubuntu/Windows Node 22/24 hosted CI; separate opt-in macOS 26 Phase 5 qualification is queued
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -18,7 +18,10 @@
 - **Phase 4 — Complete as a cryptographic foundation.** Native Node-API C adapter, payload AEAD, symmetric/password/recipient key envelopes, generated recovery-key API, provider pinning, and all-mode round-trip/vector tests are implemented. The native addon exports only the two Node-API registration symbols.
 - **Phase 5 — Implemented locally; hosted CI pending.** Dedicated minimal loader, locked payload framing, explicit packager selector, CLI modes for key/password/recipients, authenticated native VM handoff, and static/runtime tests are implemented. The old proof-only behavior is explicitly isolated behind `--legacy-key-proof`.
 - **Verification:** `npm test` passed **86/86** on the Arch Linux x86_64 development machine with Node 26.14.0 after Phase 5 integration. The focused Phase 5 loader suite passed **3/3**; legacy Phase 5/6 conformance checks passed after migration to the explicit legacy flag. A dedicated Ubuntu/Windows Node 22/24 GitHub Actions run remains pending; macOS is deliberately excluded from that run.
-- **Remaining implementation boundary:** Detailed function-level locked-build eligibility diagnostics (Phase 6), portable WASM/Node runtime tiers and broader platform qualification (Phase 7), and interactive TTY/remember-forget credential UX (Phase 8) remain outstanding.
+- **Phase 5 — Hosted CI qualified.** The final Phase 5 commit fe30afc passed the full Ubuntu 24.04 / Node 22 and 24 suites (86/86 each), and Windows 2022 / Node 22 and 24 (84 passed, 2 Linux-only anti-debug tests skipped on each). The Windows provider build initially exposed an omitted HACL Karamel header closure and then unused SHA-1/BLAKE2 HMAC/HKDF references. Both were corrected by explicitly vendoring four required headers and compiling the unchanged pinned SHA-256-only HMAC/HKDF source bodies. CI run 52765600955 passed 4/4. An opt-in macOS 26 / Node 22/24 CI lane was added separately. Its first run exposed that Homebrew distributes LLD separately from LLVM 20; the workflow now installs lld@20 explicitly. The corrected Phase 5 qualification run 52770420751 is queued on commit 3bf3a3f, whose changes since the Phase 5 source commit are workflow-only.
+- **Phase 6 — Strict locked-build compiler integration implemented.** Locked builds now request strict whole-module compilation directly from the VM compiler. The compiler records unsupported AST constructs and source locations, returns structured per-module eligibility results, and never enters the partial JavaScript rewrite path in strict mode. The packager gate verifies every bundled module has a valid VM entry recorded in the VM image and rejects residual executable source before native compilation or artifact emission. Imported JavaScript and JSON modules are covered. Locked --selective, --vm-only, --skip-vm, @cloak-ast, async generators, and prechecks are rejected; ordinary non-locked selective mode is unchanged. New tests cover fully eligible multi-module projects and ineligible entry/imported modules.
+- **Phase 6 verification:** the focused Phase 5/6 locked-loader suite passed 7/7. Full npm test passed **90/90, 0 failed, 0 skipped** on the Arch Linux x86_64 development machine with Node 26.14.0. The suite includes existing non-locked selective mode, multi-module, JSON, compiler, native, WASM, and VM conformance regressions. Hosted Ubuntu/Windows Phase 6 CI remains the next qualification step.
+- **Remaining implementation boundary:** Portable WASM/Node runtime tiers and broader platform qualification (Phase 7), and interactive TTY/remember-forget credential UX (Phase 8) remain outstanding.
 
 ## 1. Executive summary
 
@@ -734,23 +737,31 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 **Current scope and limitations:** Locked artifacts currently require the native profile and an all-native VM module representation. The loader embeds the native crypto provider in cleartext because it must run to open the envelope; that provider is not the application VM addon. The decrypted application .node is staged in a temporary file for `process.dlopen`; POSIX unlinks it after load, while Windows retries cleanup at process exit on a best-effort basis. Plaintext is available in process memory after authentication. The loader uses environment-based credentials only; TTY prompts and OS credential storage remain Phase 8. v1 has no compression. Portable runtime integration and Node 22/24 cross-platform qualification remain Phase 7 / hosted CI work.
 ### Phase 6 — Strict locked-build compiler integration
 
-**Tasks**
-- Add a build-time eligibility validation for complete VM representation.
-- Reject unsupported/non-VM-eligible constructs with file/function diagnostics.
-- Reject locked --selective, --skip-vm, or partial VM selections when they leave executable AST content.
-- Preserve normal non-locked selective behavior.
-- Verify JSON modules, module wrappers, generated code, and imported modules do not bypass the strict check.
-- Add positive tests for fully eligible projects and negative tests for partial/unsupported projects.
+**Execution status: Implemented; focused and full local test suites passed. Hosted Phase 6 CI pending.**
+
+**Completed tasks**
+- [x] Added a compiler-level strict whole-module mode used exclusively by locked builds.
+- [x] Recorded unsupported construct, original function name, module path, and best-effort source line/column at the point VM compilation becomes ineligible.
+- [x] Rejected any module that fails to produce a valid VM entry and any VM image/module manifest mismatch before native compilation or artifact emission.
+- [x] Rejected locked --selective, --vm-only, and --skip-vm options before compilation.
+- [x] Rejected @cloak-ast, async generators, inline/external prechecks, and unsupported compiler constructs.
+- [x] Validated imported JavaScript modules and JSON module wrappers through the same whole-module gate.
+- [x] Preserved ordinary non-locked selective compilation and its partial AST behavior.
+- [x] Added positive multi-module/JSON packaging coverage and negative unsupported-entry/imported-module/partial-mode tests.
 
 **Deliverables**
 - Strict VM-only locked mode.
 - Deterministic and actionable build errors.
 - Selective-mode regression coverage.
 
+**Focused verification**
+- node --test tests/crypto/phase5-loader.test.cjs tests/crypto/phase6-eligibility.test.cjs — 7 passed, 0 failed, 0 skipped.
+- npm test — 90 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0. Hosted Ubuntu/Windows qualification is pending.
+
 **Exit criteria**
-- A successful locked build has no executable AST/source payload outside the encrypted VM image.
-- Unsupported content fails before artifact emission.
-- Existing non-locked selective tests pass unchanged.
+- [x] A successful locked build has no executable AST/source payload outside the encrypted VM image.
+- [x] Unsupported content fails before artifact emission.
+- [x] Existing non-locked selective tests remain on the original compilation path; confirmed by the 90-test full suite.
 
 ### Phase 7 — Runtime integration
 

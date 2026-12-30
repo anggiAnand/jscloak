@@ -88,6 +88,42 @@ function ensureCryptoProvider() {
   return loadNativeProvider();
 }
 
+function getLockedVmEligibilityDiagnostics(modules, vmResult) {
+  const diagnostics = [];
+  if (!vmResult || !Array.isArray(modules)) {
+    return ["<bundle> :: <module entry> — VM compiler did not return a complete bundle result"];
+  }
+  if (!Number.isInteger(vmResult.numFunctions) || vmResult.numFunctions < 0) {
+    diagnostics.push("<bundle> :: <module entry> — VM compiler returned an invalid function count");
+  }
+  if (!Buffer.isBuffer(vmResult.vmImage) || vmResult.vmImage.length === 0) {
+    diagnostics.push("<bundle> :: <module entry> — serialized VM image is empty");
+  }
+
+  const compiledModuleIds = new Set(Array.isArray(vmResult.vmModules) ? vmResult.vmModules : []);
+  for (const mod of modules) {
+    const file = mod.relPath || mod.filePath || ("module#" + String(mod.id));
+    const entryFn = mod.vmEntryFnId;
+    if (!Number.isInteger(entryFn) || entryFn < 0 || entryFn >= vmResult.numFunctions) {
+      const result = mod.vmEligibility || {};
+      const functionName = result.functionName || "<module entry>";
+      const location = result.line
+        ? ":" + result.line + (result.column ? ":" + result.column : "")
+        : "";
+      const reason = result.reason || "module did not produce a complete VM entry";
+      diagnostics.push(file + location + " :: " + functionName + " — " + reason);
+    }
+    if (Number.isInteger(entryFn) && entryFn >= 0 && entryFn < vmResult.numFunctions &&
+        !compiledModuleIds.has(mod.id)) {
+      diagnostics.push(file + " :: <module entry> — module is not recorded as a fully virtualized VM module");
+    }
+    if (mod.patchedSource || mod.obfuscatedSource || mod.astSources) {
+      diagnostics.push(file + " :: <module entry> — residual executable JavaScript was produced outside the VM");
+    }
+  }
+  return [...new Set(diagnostics)];
+}
+
 function protectProject(entryFile, outputFile, options = {}) {
   const {
     projectRoot = null,
@@ -156,11 +192,19 @@ function protectProject(entryFile, outputFile, options = {}) {
   if (lockedBuild && (keyEnv === null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv))) {
     throw new Error("The symmetric-key environment variable name is invalid.");
   }
-  if (lockedBuild && (precheckFile || precheckExpected !== null && precheckExpected !== undefined ||
-      selective || skipVm.length > 0)) {
+  if (lockedBuild && (precheckFile || precheckExpected !== null && precheckExpected !== undefined)) {
+    throw new Error("Locked builds do not accept prechecks or launcher-side JavaScript.");
+  }
+  if (lockedBuild && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
+    const partialOptions = [
+      selective ? "--selective" : null,
+      vmOnly.length > 0 ? "--vm-only" : null,
+      skipVm.length > 0 ? "--skip-vm" : null,
+    ].filter(Boolean);
     throw new Error(
-      "Locked builds do not accept prechecks, selective VM compilation, or --skip-vm; " +
-      "use a complete native VM build without executable launcher-side code."
+      "Locked builds do not accept prechecks, selective VM compilation, --vm-only, or --skip-vm; " +
+      "these options can leave executable code outside the encrypted VM image (" +
+      partialOptions.join(", ") + "). Use a complete native VM build."
     );
   }
   let effectiveLegacyKeySecret = legacyKeySecret;
@@ -236,6 +280,9 @@ function protectProject(entryFile, outputFile, options = {}) {
       "A @cloak-precheck / --precheck function requires --precheck-expected <value>"
     );
   }
+  if (lockedBuild && precheckLowered) {
+    throw new Error("Locked builds do not accept inline or external prechecks or launcher-side JavaScript.");
+  }
 
   // Pass 1: Smart safe identifier renaming
   for (const mod of lowered.modules) {
@@ -263,6 +310,7 @@ function protectProject(entryFile, outputFile, options = {}) {
       vmOnly,
       skipVm,
       targetContext,
+      strictWholeModule: lockedBuild,
     });
     processedModules = vmResult.modules;
     if (!quiet) {
@@ -291,6 +339,15 @@ function protectProject(entryFile, outputFile, options = {}) {
       skippedModules: processedModules.map((m) => m.relPath),
       selectiveWarnings: [],
     };
+  }
+  if (lockedBuild) {
+    const eligibilityDiagnostics = getLockedVmEligibilityDiagnostics(processedModules, vmResult);
+    if (eligibilityDiagnostics.length > 0) {
+      throw new Error(
+        "Locked build VM eligibility failed before native compilation or artifact emission:\n" +
+        eligibilityDiagnostics.map((item) => " - " + item).join("\n")
+      );
+    }
   }
   if (resolvedAntiDebugPolicy !== "off" && vmResult.numFunctions === 0) {
     throw new Error("Anti-debug policy requires at least one function in the VM runtime; no VM functions were generated.");
@@ -412,9 +469,6 @@ function protectProject(entryFile, outputFile, options = {}) {
   let stub;
   let generatedRecoveryKey = null;
   if (lockedBuild) {
-    if (precheckLowered) {
-      throw new Error("Locked builds cannot include an inline precheck or launcher-side JavaScript.");
-    }
     const nonVm = processedModules.filter((m) => m.vmEntryFnId === null || m.vmEntryFnId === undefined);
     if (nonVm.length > 0 || !nativeResult || !nativeResult.nodeBytes) {
       throw new Error(
