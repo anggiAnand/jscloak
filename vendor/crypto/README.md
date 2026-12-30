@@ -8,7 +8,7 @@ This directory contains the exact C source subset used by the Phase 4 provider a
 - Revision: 05c3d8fb321ed65e3db3a6a8b853019e86fb40a2
 - Revision date: 2024-09-30
 - License: MIT for HACL Packages; Karamel runtime headers carry Apache-2.0 notices.
-- Source subset: Curve25519-51, HPKE Curve51/CP32/SHA256, ChaCha20, ChaCha20-Poly1305, Poly1305, HKDF, HMAC, and SHA-2. Only the 33-header transitive include closure needed by these sources and the Node-API adapter is vendored, not the upstream package's complete header catalog.
+- Source subset: Curve25519-51, HPKE Curve51/CP32/SHA256, ChaCha20, ChaCha20-Poly1305, Poly1305, HKDF, HMAC, and SHA-2. The source/API include closure consists of 33 headers. Four additional Karamel minimal-distribution headers required when GCC/Clang enables native 128-bit arithmetic are also vendored explicitly: `fstar_uint128_gcc64.h`, `FStar_UInt128.h`, `FStar_UInt_8_16_32_64.h`, and `LowStar_Endianness.h`. These live under upstream `karamel/krmllib/dist/minimal/`; the repository-wide `dist/` ignore rule otherwise excludes them, so they are force-added as a reviewed four-file dependency subset. No generated objects or unrelated distribution contents are included.
 - HPKE suite: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305.
 
 The upstream HPKE API is documented as experimental and subject to change. JSCloak isolates it behind `src/crypto/provider_napi.c`; callers use the JSCloak adapter contract, not HACL symbols. Upgrading this source requires rerunning RFC 8439/RFC 9180 vectors and reviewing API and authentication behavior.
