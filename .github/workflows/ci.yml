@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}
+  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.include_macos || 'standard' }}
   cancel-in-progress: true
 
 jobs:
