@@ -120,9 +120,20 @@ jobs:
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
           npm run build:crypto-provider
 
+      - name: Build freestanding WASM cryptographic helper (Linux)
+        if: runner.os == 'Linux'
+        run: npm run build:crypto-wasm-provider
+
       - name: Run complete test suite (Ubuntu)
         if: runner.os == 'Linux'
         run: npm test
+
+      - name: Build freestanding WASM cryptographic helper (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
+          npm run build:crypto-wasm-provider
 
       - name: Run complete test suite (Windows)
         if: runner.os == 'Windows'

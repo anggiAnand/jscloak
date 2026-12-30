@@ -10,6 +10,7 @@
 #include "Hacl_AEAD_Chacha20Poly1305.h"
 #include "Hacl_Curve25519_51.h"
 #include "monocypher.h"
+#include "secure_zero.h"
 
 #define MAX_DATA_BYTES (256u * 1024u * 1024u)
 #define MAX_AAD_BYTES (1024u * 1024u)
@@ -136,7 +137,7 @@ static napi_value aead_decrypt(napi_env env, napi_callback_info info) {
         plain, combined, (uint32_t)plain_len,
         aad, (uint32_t)aad_len, key, nonce, combined + plain_len);
     if (status != 0u) {
-        crypto_wipe(plain, plain_len);
+        jsc_secure_zero(plain, plain_len);
         return throw_error(env, "Authentication failed.");
     }
     return result;
@@ -169,14 +170,14 @@ static napi_value argon2id(napi_env env, napi_callback_info info) {
     uint8_t *out = NULL;
     napi_value result = make_buffer(env, 32u, &out);
     if (!result) {
-        crypto_wipe(work_area, work_bytes);
+        jsc_secure_zero(work_area, work_bytes);
         free(work_area);
         return NULL;
     }
     crypto_argon2_config config = { CRYPTO_ARGON2_ID, memory_kib, passes, lanes };
     crypto_argon2_inputs inputs = { password, salt, (uint32_t)password_len, (uint32_t)salt_len };
     crypto_argon2(out, 32u, work_area, config, inputs, crypto_argon2_no_extras);
-    crypto_wipe(work_area, work_bytes);
+    jsc_secure_zero(work_area, work_bytes);
     free(work_area);
     return result;
 }
@@ -204,21 +205,21 @@ static napi_value hpke_seal(napi_env env, napi_callback_info info) {
     uint8_t *enc = NULL, *ciphertext = NULL;
     napi_value enc_value = make_buffer(env, 32u, &enc);
     if (!enc_value) {
-        crypto_wipe(sk_e_copy, sizeof(sk_e_copy));
+        jsc_secure_zero(sk_e_copy, sizeof(sk_e_copy));
         return NULL;
     }
     napi_value ct_value = make_buffer(env, plain_len + 16u, &ciphertext);
     if (!ct_value) {
-        crypto_wipe(sk_e_copy, sizeof(sk_e_copy));
+        jsc_secure_zero(sk_e_copy, sizeof(sk_e_copy));
         return NULL;
     }
 
     uint32_t status = Hacl_HPKE_Curve51_CP32_SHA256_sealBase(
         sk_e_copy, pk_r, (uint32_t)info_len, hpke_info,
         (uint32_t)aad_len, aad, (uint32_t)plain_len, plain, enc, ciphertext);
-    crypto_wipe(sk_e_copy, sizeof(sk_e_copy));
+    jsc_secure_zero(sk_e_copy, sizeof(sk_e_copy));
     if (status != 0u) {
-        crypto_wipe(ciphertext, plain_len + 16u);
+        jsc_secure_zero(ciphertext, plain_len + 16u);
         return throw_error(env, "HPKE sealing failed.");
     }
 
@@ -226,7 +227,7 @@ static napi_value hpke_seal(napi_env env, napi_callback_info info) {
     if (napi_create_object(env, &result) != napi_ok ||
         napi_set_named_property(env, result, "enc", enc_value) != napi_ok ||
         napi_set_named_property(env, result, "ciphertext", ct_value) != napi_ok) {
-        crypto_wipe(ciphertext, plain_len + 16u);
+        jsc_secure_zero(ciphertext, plain_len + 16u);
         return throw_error(env, "Unable to create HPKE result.");
     }
     return result;
@@ -256,15 +257,15 @@ static napi_value hpke_open(napi_env env, napi_callback_info info) {
     uint8_t *plain = NULL;
     napi_value result = make_buffer(env, plain_len, &plain);
     if (!result) {
-        crypto_wipe(sk_r_copy, sizeof(sk_r_copy));
+        jsc_secure_zero(sk_r_copy, sizeof(sk_r_copy));
         return NULL;
     }
     uint32_t status = Hacl_HPKE_Curve51_CP32_SHA256_openBase(
         enc, sk_r_copy, (uint32_t)info_len, hpke_info,
         (uint32_t)aad_len, aad, (uint32_t)combined_len, combined, plain);
-    crypto_wipe(sk_r_copy, sizeof(sk_r_copy));
+    jsc_secure_zero(sk_r_copy, sizeof(sk_r_copy));
     if (status != 0u) {
-        crypto_wipe(plain, plain_len);
+        jsc_secure_zero(plain, plain_len);
         return throw_error(env, "Authentication failed.");
     }
     return result;
@@ -285,11 +286,11 @@ static napi_value x25519_public(napi_env env, napi_callback_info info) {
     uint8_t *public_key = NULL;
     napi_value result = make_buffer(env, 32u, &public_key);
     if (!result) {
-        crypto_wipe(private_copy, sizeof(private_copy));
+        jsc_secure_zero(private_copy, sizeof(private_copy));
         return NULL;
     }
     Hacl_Curve25519_51_secret_to_public(public_key, private_copy);
-    crypto_wipe(private_copy, sizeof(private_copy));
+    jsc_secure_zero(private_copy, sizeof(private_copy));
     return result;
 }
 
@@ -301,7 +302,7 @@ static napi_value wipe_buffer(napi_env env, napi_callback_info info) {
     uint8_t *data;
     size_t length;
     if (!get_buffer(env, argv[0], &data, &length, "value")) return NULL;
-    crypto_wipe(data, length);
+    jsc_secure_zero(data, length);
     napi_value undefined;
     napi_get_undefined(env, &undefined);
     return undefined;

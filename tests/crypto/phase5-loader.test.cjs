@@ -192,16 +192,23 @@ test("[PHASE-5] password and multi-recipient CLI modes package authenticated nat
   }
 });
 
-test("[PHASE-5] locked path rejects unsupported profile and launcher-side execution options", () => {
+test("[PHASE-5/7] portable locked profile is accepted while selective locked builds remain rejected", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jscloak_phase5_rejections_"));
+  const recoveryKey = Buffer.alloc(32, 0x51);
   try {
     const input = path.join(dir, "app.js");
+    const portableOutput = path.join(dir, "portable.js");
     fs.writeFileSync(input, 'console.log("NEVER_EMIT");\n', "utf8");
-    assert.throws(() => protectProject(input, path.join(dir, "portable.js"), {
+    protectProject(input, portableOutput, {
       profile: "portable",
       lockedMode: "key",
+      recoveryKey,
+      compileNative: false,
+      compileWasm: false,
       quiet: true,
-    }), /currently require --profile native/);
+    });
+    assert.equal(fs.existsSync(portableOutput), true);
+    assert.equal(fs.readFileSync(portableOutput, "utf8").includes("NEVER_EMIT"), false);
     assert.throws(() => protectProject(input, path.join(dir, "selective.js"), {
       profile: "native",
       lockedMode: "password",
@@ -209,9 +216,9 @@ test("[PHASE-5] locked path rejects unsupported profile and launcher-side execut
       password: "x",
       quiet: true,
     }), /do not accept prechecks, selective VM compilation/);
-    assert.equal(fs.existsSync(path.join(dir, "portable.js")), false);
     assert.equal(fs.existsSync(path.join(dir, "selective.js")), false);
   } finally {
+    recoveryKey.fill(0);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

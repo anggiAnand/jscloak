@@ -1,6 +1,6 @@
 # Vendored cryptographic providers
 
-This directory contains the exact C source subset used by the Phase 4 provider adapter.
+This directory contains the exact pinned C source subset shared by the native Node-API and freestanding WebAssembly cryptographic provider adapters.
 
 ## HACL Packages
 
@@ -13,7 +13,7 @@ This directory contains the exact C source subset used by the Phase 4 provider a
 The source/API include closure consists of 33 headers. Four additional Karamel minimal-distribution headers required when GCC/Clang enables native 128-bit arithmetic are also vendored explicitly: `fstar_uint128_gcc64.h`, `FStar_UInt128.h`, `FStar_UInt_8_16_32_64.h`, and `LowStar_Endianness.h`. These live under upstream `karamel/krmllib/dist/minimal/`; the repository-wide `dist/` ignore rule otherwise excludes them, so they are force-added as a reviewed four-file dependency subset. No generated objects or unrelated distribution contents are included.
 - HPKE suite: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305.
 
-The upstream HPKE API is documented as experimental and subject to change. JSCloak isolates it behind `src/crypto/provider_napi.c`; callers use the JSCloak adapter contract, not HACL symbols. Upgrading this source requires rerunning RFC 8439/RFC 9180 vectors and reviewing API and authentication behavior.
+The upstream HPKE API is documented as experimental and subject to change. JSCloak isolates it behind `src/crypto/provider_napi.c` and `src/crypto/crypto_provider_wasm.c`; JavaScript callers use the adapter contracts, not HACL symbols. The WASM target is freestanding, has no WASI/host imports, uses a bounded 512 MiB linear memory, and exports only the provider operations listed in its builder. Upgrading this source requires rerunning RFC 8439/RFC 9180 vectors and reviewing API and authentication behavior.
 
 ## Monocypher
 
@@ -22,8 +22,8 @@ The upstream HPKE API is documented as experimental and subject to change. JSClo
 - Revision date: 2026-12-21
 - License: BSD-2-Clause OR CC0-1.0; JSCloak elects BSD-2-Clause for redistribution.
 
-Only `monocypher.c` and `monocypher.h` are included. The used API is Argon2id v1.3 plus `crypto_wipe()`.
+Only `monocypher.c` and `monocypher.h` are included. The used API is Argon2id v1.3 plus `crypto_wipe()` within Monocypher; JSCloak's provider adapters use the platform-aware `src/crypto/secure_zero.h` for their own temporary buffers.
 
 ## Update policy
 
-These copies are intentionally pinned and reviewed as source dependencies. They are not auto-updated. Preserve all upstream license notices. Do not infer that API experimental status or platform support has changed without a fresh upstream review.
+These copies are intentionally pinned and reviewed as source dependencies. They are not auto-updated. Preserve all upstream license notices. Native and WASM builds use the same approved source files; the WASM target adds a small freestanding runtime shim and does not introduce a second cryptographic implementation. Run `npm run build:crypto-provider` and `npm run build:crypto-wasm-provider` to build the two adapters. Do not infer that API experimental status or platform support has changed without a fresh upstream review.

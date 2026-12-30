@@ -31,10 +31,12 @@ const {
   buildExternalProof,
   buildBundleStub,
 } = require("./src/packager");
-const { serializeLockedPayload } = require("./src/crypto/locked_payload");
+const { serializeLockedPayload, serializePortableLockedPayload } = require("./src/crypto/locked_payload");
 const { sealPayload } = require("./src/crypto/crypto");
 const { loadNativeProvider } = require("./src/crypto/native_provider");
 const { buildCryptoProvider, OUTPUT: CRYPTO_PROVIDER_OUTPUT } = require("./scripts/build-crypto-provider");
+const { buildCryptoWasmProvider, OUTPUT: CRYPTO_WASM_PROVIDER_OUTPUT } = require("./scripts/build-crypto-wasm-provider");
+const { createWasmProvider } = require("./src/crypto/wasm_provider");
 
 const VERSION = "1.0.0";
 
@@ -177,14 +179,8 @@ function protectProject(entryFile, outputFile, options = {}) {
     throw new Error("Invalid locked mode. Expected key, password, or recipients.");
   }
   const lockedBuild = normalizedLockedMode !== null;
-  if (lockedBuild && effectiveProfile !== "native") {
-    throw new Error(
-      "Phase 5 locked artifacts currently require --profile native. " +
-      "Portable locked runtime tiers are deferred to Phase 7; no fallback artifact was emitted."
-    );
-  }
-  if (lockedBuild && (!useVm || !compileNative)) {
-    throw new Error("Locked artifacts require VM compilation and the native runtime.");
+  if (lockedBuild && (!useVm || (effectiveProfile === "native" && !compileNative))) {
+    throw new Error("Locked artifacts require VM compilation; the native profile also requires the native runtime.");
   }
   if (lockedBuild && legacyKeyProof) {
     throw new Error("The legacy key-proof mechanism cannot be combined with locked encryption.");
@@ -204,7 +200,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     throw new Error(
       "Locked builds do not accept prechecks, selective VM compilation, --vm-only, or --skip-vm; " +
       "these options can leave executable code outside the encrypted VM image (" +
-      partialOptions.join(", ") + "). Use a complete native VM build."
+      partialOptions.join(", ") + "). Use a complete VM build."
     );
   }
   let effectiveLegacyKeySecret = legacyKeySecret;
@@ -442,7 +438,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     try {
       wasmResult = compileWasmModule(vmResult.vmImage, vmResult.opcodes, rng, {
         vmHardening: hardeningLevel,
-        externalProof: proofBundle.externalProof,
+        externalProof: lockedBuild ? null : proofBundle.externalProof,
       });
       if (!quiet) {
         const kb = (wasmResult.wasmBytes.length / 1024).toFixed(1);
@@ -464,32 +460,60 @@ function protectProject(entryFile, outputFile, options = {}) {
     }
   }
 
-  // Pass 6: choose exactly one packaging path. Locked builds package only the
-  // native VM addon inside the authenticated envelope and use the minimal loader.
+  // Pass 6: choose exactly one packaging path. Locked builds always use the
+  // minimal loader; portable mode packages only authenticated runtime tiers.
   let stub;
   let generatedRecoveryKey = null;
   if (lockedBuild) {
     const nonVm = processedModules.filter((m) => m.vmEntryFnId === null || m.vmEntryFnId === undefined);
-    if (nonVm.length > 0 || !nativeResult || !nativeResult.nodeBytes) {
+    if (nonVm.length > 0 || !vmResult || !Buffer.isBuffer(vmResult.vmImage) || vmResult.vmImage.length === 0) {
       throw new Error(
-        "Locked builds require every bundled module to be fully represented in the native VM; " +
+        "Locked builds require every bundled module to be fully represented in the VM; " +
         "uncompiled module(s): " + nonVm.map((m) => m.relPath).join(", ")
       );
     }
 
-    const provider = ensureCryptoProvider();
-    const providerBytes = fs.readFileSync(CRYPTO_PROVIDER_OUTPUT);
+    const portableLocked = effectiveProfile === "portable";
+    let provider;
+    let providerBytes;
+    if (portableLocked) {
+      // The crypto helper is independent of the optional WASM VM tier. It is
+      // retained for password/recipient unlock even when --no-wasm is used.
+      buildCryptoWasmProvider();
+      providerBytes = fs.readFileSync(CRYPTO_WASM_PROVIDER_OUTPUT);
+      provider = createWasmProvider(providerBytes);
+    } else {
+      if (!nativeResult || !nativeResult.nodeBytes) {
+        throw new Error("Native locked builds require a compiled native VM addon.");
+      }
+      provider = ensureCryptoProvider();
+      providerBytes = fs.readFileSync(CRYPTO_PROVIDER_OUTPUT);
+    }
+
     let payload = null;
     let credentials = null;
     let sealedEnvelope = null;
     let lockedPackageComplete = false;
     try {
-      payload = serializeLockedPayload({
-        entryId: lowered.entryId,
-        modules: processedModules,
-        target: { platform: nativeResult.platform, arch: nativeResult.arch },
-        nativeBytes: nativeResult.nodeBytes,
-      });
+      if (portableLocked) {
+        payload = serializePortableLockedPayload({
+          entryId: lowered.entryId,
+          modules: processedModules,
+          nativeTarget: nativeResult
+            ? { platform: nativeResult.platform, arch: nativeResult.arch }
+            : null,
+          nativeBytes: nativeResult ? nativeResult.nodeBytes : null,
+          wasmBytes: wasmResult ? wasmResult.wasmBytes : null,
+          vmImage: vmResult.vmImage,
+        });
+      } else {
+        payload = serializeLockedPayload({
+          entryId: lowered.entryId,
+          modules: processedModules,
+          target: { platform: nativeResult.platform, arch: nativeResult.arch },
+          nativeBytes: nativeResult.nodeBytes,
+        });
+      }
 
       if (normalizedLockedMode === "key") {
         let keyBytes;
@@ -527,14 +551,22 @@ function protectProject(entryFile, outputFile, options = {}) {
       }
 
       sealedEnvelope = sealPayload(payload, credentials, provider);
-      stub = buildBundleStub({
-        locked: {
-          sealedEnvelope,
+      const lockedParams = { sealedEnvelope, keyEnv };
+      if (portableLocked) {
+        Object.assign(lockedParams, {
+          runtimeProfile: "portable",
+          cryptoWasmProviderBytes: providerBytes,
+          vmOpcodes: vmResult.opcodes,
+          wasmImportMap: wasmResult ? wasmResult.importMap : null,
+          hasWasmVm: Boolean(wasmResult && wasmResult.wasmBytes),
+        });
+      } else {
+        Object.assign(lockedParams, {
           cryptoProviderBytes: providerBytes,
-          keyEnv,
           target: { platform: nativeResult.platform, arch: nativeResult.arch },
-        },
-      });
+        });
+      }
+      stub = buildBundleStub({ locked: lockedParams });
       lockedPackageComplete = true;
     } finally {
       if (sealedEnvelope) provider.wipe(sealedEnvelope);
@@ -549,12 +581,9 @@ function protectProject(entryFile, outputFile, options = {}) {
       }
       if (payload) provider.wipe(payload);
       provider.wipe(providerBytes);
-      if (nativeResult && Buffer.isBuffer(nativeResult.nodeBytes)) {
-        provider.wipe(nativeResult.nodeBytes);
-      }
-      if (vmResult && Buffer.isBuffer(vmResult.vmImage)) {
-        provider.wipe(vmResult.vmImage);
-      }
+      if (nativeResult && Buffer.isBuffer(nativeResult.nodeBytes)) provider.wipe(nativeResult.nodeBytes);
+      if (wasmResult && Buffer.isBuffer(wasmResult.wasmBytes)) provider.wipe(wasmResult.wasmBytes);
+      if (vmResult && Buffer.isBuffer(vmResult.vmImage)) provider.wipe(vmResult.vmImage);
       if (!lockedPackageComplete && generatedRecoveryKey) {
         generatedRecoveryKey.fill(0);
         generatedRecoveryKey = null;
