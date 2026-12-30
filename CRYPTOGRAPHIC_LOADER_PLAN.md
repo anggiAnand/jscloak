@@ -1,0 +1,956 @@
+# JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
+
+**Document type:** Implementation plan and architectural decision record  
+**Status:** Approved planning baseline; implementation not started  
+**Work branch:** experimental/crypto-loader  
+**Plan location:** Repository root  
+**Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
+**Last updated:** 2026-12-30
+
+> This document plans an optional encrypted-payload capability for JSCloak. It does not authorize or describe a general-purpose vault manager, commercial licensing service, or remote authorization system.
+
+## 1. Executive summary
+
+JSCloak will gain an optional cryptographic packaging path that encrypts its serialized VM image and emits a small, dedicated **Minimal Cryptographic Loader**. The loader obtains the credential, recovers the payload encryption key, authenticates and decrypts the complete VM image, and only then initializes the VM interpreter.
+
+The feature is deliberately narrower than a full vault mechanism. Its responsibilities are limited to:
+
+1. Protecting the serialized VM payload at rest in the packaged artifact.
+2. Obtaining the credential needed to recover the payload key.
+3. Authenticating the complete encrypted payload before execution.
+4. Handing authenticated plaintext to an allowed VM runtime.
+5. Providing minimal local usability features: environment-variable input, an interactive terminal prompt, optional OS-backed remembering, forgetting, generic authentication errors, bounded retries, and best-effort memory cleanup.
+
+The cryptographic design will use standard primitives. The initial payload AEAD target is **ChaCha20-Poly1305**. Password mode will use **Argon2id**. Recipient mode will use **HPKE according to RFC 9180**, with an X25519/HKDF-SHA256/ChaCha20-Poly1305 suite selected and validated during the dependency spike.
+
+A fresh random 256-bit Data Encryption Key (DEK) will be generated per protected artifact. The DEK encrypts the VM payload. The selected user credential protects or recovers that DEK. Payload encryption is therefore independent of whether the user chooses a generated key, a passphrase, or recipient public keys.
+
+Every locked build uses a dedicated minimal loader template. It must not include the normal self-decrypting launcher, embedded outer metadata keys, outer metadata decryption machinery, or an AST fallback. For the first version, locked builds are **strict VM-only**: any source content that remains outside the VM causes a clear build failure.
+
+## 2. Scope and non-goals
+
+### 2.1 In scope
+
+- Optional encrypted VM payload packaging.
+- A versioned binary envelope with authenticated metadata.
+- Fresh per-build DEK generation.
+- Symmetric high-entropy key mode.
+- Passphrase mode using Argon2id.
+- Multi-recipient mode using a standards-compliant HPKE implementation.
+- A separate Minimal Cryptographic Loader template selected by locked-mode flags.
+- Native, WASM, and Node.js VM execution tiers, respecting existing build-profile policy.
+- Environment-variable credential acquisition.
+- Hidden interactive TTY credential prompt.
+- Optional OS credential-store persistence through remember/forget behavior.
+- Generic authentication errors, limited interactive retries, and secret-buffer cleanup.
+- Regression, negative-authentication, parser, dependency, and cross-runtime tests.
+- Documentation of security guarantees and limitations.
+
+### 2.2 Explicitly out of scope for v1
+
+- Browser execution of the JavaScript VM tier.
+- A general-purpose credential manager or standalone vault product.
+- Online licensing, activation servers, remote attestation, remote revocation, or subscription enforcement.
+- Hardware fingerprinting as a source of cryptographic entropy.
+- TPM integration as a required feature.
+- Custom machine-bound encryption or a proprietary plaintext .seal format.
+- Literal secrets passed through command-line arguments, including a proposed --unlock option.
+- Runtime keyfile, stdin, or arbitrary file-descriptor acquisition interfaces in the initial loader UX.
+- An encrypted mixed VM/AST execution format.
+- A promise that decrypted code cannot be inspected, copied, patched, or redistributed by a user controlling the execution machine.
+
+Future scope additions must be separately reviewed. They must not be smuggled into the initial loader as incidental complexity.
+
+## 3. Architectural principles
+
+1. **Kerckhoffs's principle:** security must depend on secret key material and established cryptographic constructions, not hidden algorithms or proprietary code.
+2. **Separation of concerns:** VM compilation and obfuscation are distinct from cryptographic confidentiality and authentication.
+3. **Minimal loader:** locked builds emit only the bootstrap and runtime components needed to obtain a credential, authenticate the payload, and execute the VM.
+4. **One payload key hierarchy:** a random DEK protects the VM image; key modes only determine how the DEK is recovered.
+5. **Common format:** every supported runtime consumes the same versioned envelope and shared conformance vectors.
+6. **Fail closed:** invalid credentials, malformed envelopes, or authentication failures terminate execution; they never trigger an unencrypted or AST fallback.
+7. **Profile separation:** the vault/loader packaging decision is independent of the selected runtime build profile.
+8. **No custom cryptography:** do not retain the existing custom byte cipher, S-box construction, CRC32 authentication substitute, or bespoke recipient protocol for security-sensitive operations.
+9. **Honest security claims:** encryption protects the packaged payload before authorized execution; it cannot guarantee secrecy after the plaintext is available to the local runtime.
+10. **Backward compatibility outside locked mode:** ordinary non-locked JSCloak packaging must retain its current behavior unless a separately approved change is made.
+
+## 4. Target architecture
+
+### 4.1 Build-time pipeline
+
+~~~text
+JavaScript / TypeScript source
+          |
+          v
+Existing JSCloak transformations and VM compilation
+          |
+          v
+Strict locked-build eligibility check
+          |
+          v
+Serialize VM image
+          |
+          v
+Optional compression
+          |
+          v
+Generate fresh random 256-bit DEK
+          |
+          +------------------------------+
+          |                              |
+          v                              v
+ChaCha20-Poly1305 payload AEAD      Key-envelope creation
+          |                              |
+          v                              v
+Ciphertext + tag                 --key / --password / --recipients
+          |                              |
+          +---------------+--------------+
+                          |
+                          v
+             Minimal Cryptographic Loader
+             + public envelope metadata
+             + encrypted VM payload
+                          |
+                          v
+                  Protected artifact
+~~~
+
+Compression, if enabled, occurs before encryption. The runtime authenticates and decrypts before decompressing. Decompression must enforce strict output-size and resource limits.
+
+### 4.2 Runtime pipeline
+
+~~~text
+Start Minimal Cryptographic Loader
+          |
+          v
+Resolve credential
+  1. Environment variable
+  2. Remembered OS credential (if configured)
+  3. Interactive controlling-terminal prompt
+          |
+          v
+Recover the DEK using the selected envelope
+          |
+          v
+Authenticate and decrypt the entire payload
+          |
+          +---- failure ---> generic auth error and exit
+          |
+          v
+Clear temporary credential / KEK / wrapping buffers
+          |
+          v
+Decompress if declared and permitted
+          |
+          v
+Initialize the selected VM runtime
+          |
+          v
+Execute program
+          |
+          v
+Clear DEK and release plaintext when no longer needed
+~~~
+
+No VM entry point, bytecode dispatch, decompressor, or AST execution path may consume partially decrypted or unauthenticated plaintext.
+
+### 4.3 Responsibilities and boundaries
+
+| Component | Responsibility | Must not do |
+|---|---|---|
+| VM compiler | Produce the serialized VM image | Implement encryption or key policy |
+| Payload module | Encrypt/decrypt and authenticate the image | Select launcher templates |
+| Key-management module | Generate/recover DEKs for supported modes | Implement a bespoke cipher |
+| Envelope parser | Validate format and bounded metadata | Trust attacker-controlled lengths or KDF costs |
+| Packager | Select standard or minimal loader template | Mix locked components into the standard template |
+| Minimal loader | Acquire credential and coordinate unlock | Expose source/AST fallback |
+| Runtime adapter | Execute authenticated VM data | Bypass authentication on fallback |
+| Remember/forget adapter | Use OS credential storage for the DEK | Store plaintext credentials on disk |
+
+## 5. Cryptographic design
+
+### 5.1 Data Encryption Key
+
+- Generate a fresh 32-byte DEK with a cryptographically secure random-number generator for every protected artifact.
+- Use the DEK only for the artifact's payload AEAD operation.
+- Do not embed the DEK in the artifact.
+- Do not mix MBA shares, table digests, S-box state, build metadata hashes, or other obfuscation values into the cryptographic key derivation path.
+- Keep the DEK separate from the key-encryption key (KEK), passphrase, recipient private key, and VM obfuscation seeds.
+- Avoid key reuse across artifacts. Rebuilding should normally produce a new DEK and payload ciphertext.
+
+### 5.2 Payload AEAD: ChaCha20-Poly1305
+
+ChaCha20-Poly1305 is the preferred v1 payload construction because Tier 3 is explicitly Node.js-only for the initial release and Node's node:crypto supports the algorithm. The same algorithm can be implemented in the selected native C provider and compiled for WASM.
+
+Requirements:
+
+- Use the IETF construction with a 256-bit key, 96-bit nonce, and 128-bit authentication tag.
+- Generate the nonce using a cryptographically secure source.
+- Never reuse a nonce with the same DEK.
+- Authenticate the complete selected header and public payload metadata as associated data (AAD).
+- Keep decrypted output private until the final authentication check succeeds.
+- Do not expose error differences that reveal whether an authentication failure resulted from an incorrect credential or modified ciphertext.
+- Verify the selected library's implementation, API semantics, test vectors, and optimized-build behavior.
+- Do not claim ChaCha20-Poly1305 is automatically constant-time; constant-time behavior is an implementation property that must be assessed for the chosen provider.
+
+AES-256-GCM is not selected for v1 merely to accommodate browser Web Crypto. Browser execution is out of scope. Reconsider the payload suite only if browser support becomes an explicit product requirement or a concrete implementation constraint justifies a change.
+
+### 5.3 Password mode: Argon2id
+
+- Treat a human passphrase as low-entropy input.
+- Derive a KEK using Argon2id with a fresh per-artifact salt.
+- Use the KEK to protect the DEK with an authenticated wrapping operation.
+- Record KDF version and parameters in the envelope.
+- Bound memory cost, time cost, parallelism, salt length, and input length before performing the KDF.
+- Reject unsupported or excessive parameters before allocation or expensive computation.
+- Benchmark unlock latency and peak memory on representative supported hardware.
+- Ensure the WASM memory budget accounts for Argon2 work memory in addition to module, stack, VM, payload, and runtime allocations.
+
+The RFC 9106 64 MiB memory-constrained recommended profile is a benchmark reference, not an unconditional hard-coded requirement. The final parameter profile must be selected through measurement and threat-model review. A 16 MiB profile must not be assumed adequate without explicit justification.
+
+Node 22 and Node 24 must use a compatible implementation. Do not rely on Node 24's newer Argon2 API as the only implementation, because the project also targets Node 22. Evaluate a shared C implementation compiled for native and WASM. Confirm the selected Monocypher release's Argon2id API and compare it with the PHC reference implementation; do not assume that a library implements only Argon2i or that a primitive library provides the entire vault protocol.
+### 5.4 Recipient mode: HPKE
+
+- Use HPKE conforming to RFC 9180; do not implement a bespoke recipient protocol.
+- The intended suite is X25519-based DHKEM with HKDF-SHA256 and ChaCha20-Poly1305, subject to provider support and RFC conformance.
+- Generate one payload DEK per artifact.
+- Create a separate HPKE envelope for each authorized recipient's public key.
+- The recipient recovers the DEK with their corresponding private key.
+- The builder must not require or receive customer private keys.
+- Bind recipient and artifact context through the standard HPKE context/info and authenticated envelope design.
+- Validate public-key encodings, recipient identifiers, duplicate recipients, and key lengths.
+- Do not treat recipient envelopes as DRM or redistribution prevention.
+
+The selected implementation must pass RFC 9180 test vectors. A hand-written wrapper over primitives is acceptable only if it is a standards-conforming, reviewed HPKE implementation with explicit conformance tests; it must not become a new JSCloak-specific protocol.
+
+### 5.5 Crypto-provider selection gate
+
+A single C crypto stack should power native and WASM implementations wherever practical. The provider must not rely on private Node/OpenSSL symbols or require linking against Node's internal OpenSSL build.
+
+Candidates to evaluate include:
+
+- **Monocypher:** assess its current X25519, ChaCha20-Poly1305, Argon2id, SHA-2/HKDF availability and licensing. Do not assume it implements complete RFC 9180 HPKE by itself.
+- **HACL* / HACL packages:** assess its C portability, available HPKE API, conformance status, project maintenance posture, and licensing. Treat experimental APIs as a risk, not as an approved production dependency.
+- **Other self-contained C providers:** evaluate only where their RFC 9180 suite coverage, native/WASM portability, licensing, release maintenance, and security record meet the requirements.
+
+The Phase 2 prototype must establish, at minimum:
+1. X25519.
+2. HKDF-SHA256.
+3. ChaCha20-Poly1305.
+4. RFC 9180 HPKE base mode.
+5. Argon2id.
+6. Secure memory erasure.
+7. Native compilation for the project's supported OS matrix.
+8. WASM compilation with a controlled import/export surface.
+9. Shared test vectors and cross-implementation interoperability.
+10. MIT-project compatibility and acceptable transitive licensing.
+
+Do not prematurely commit to a library because its API is small. If no suitable single provider satisfies the requirements, document the smallest maintainable composition of vetted components and the reason for the split. Never invent a bespoke protocol to force all functions into one dependency.
+
+### 5.6 Versioned envelope format
+
+Define a canonical binary format independent of the VM image serialization format.
+
+The initial envelope should contain conceptual fields for:
+
+- Magic identifier.
+- Envelope format version.
+- Payload AEAD suite identifier.
+- VM image format/version identifier.
+- Random public bundle identifier.
+- Compression identifier and bounded uncompressed-size metadata, if compression is used.
+- Payload nonce.
+- Ciphertext length.
+- Authentication tag, either adjacent to ciphertext or in a fixed, unambiguous field.
+- Key-envelope type.
+- Key-envelope/KDF/HPKE metadata required to recover the DEK.
+- Encrypted payload bytes.
+
+The exact field widths, byte order, maximum lengths, canonical encoding, and parser behavior must be specified before implementation. Unknown critical versions or algorithms must be rejected.
+
+Authenticate security-relevant header and metadata fields as AAD. Avoid circular dependencies: define exactly which serialized bytes are authenticated and how the AAD is reconstructed by each runtime.
+
+Protect the parser against integer overflow, truncation, duplicate fields, ambiguous lengths, unsupported algorithms, oversized allocations, and decompression bombs. KDF parameters are untrusted until validated against local bounds.
+
+Keep three versions independent:
+
+1. Envelope format version.
+2. VM image format version.
+3. Cryptographic suite identifier.
+
+A VM format upgrade must not automatically change the cryptographic suite, and a crypto suite upgrade must not require redefining VM serialization.
+
+## 6. Key-management modes and CLI migration
+
+The three modes are mutually exclusive in v1. Multiple envelopes in one artifact can be considered later; an artifact with several envelopes is unlockable through any valid envelope unless a separate access policy says otherwise.
+
+| Build option | Meaning | DEK recovery |
+|---|---|---|
+| --key | High-entropy symmetric-key mode; generate a recovery key by default or accept a validated 32-byte key through a safe build-time input path | Symmetric key protects/retrieves DEK |
+| --password | Human passphrase mode | Argon2id-derived KEK unwraps DEK |
+| --recipients PUBLIC_KEYS_FILE | Multi-recipient mode | HPKE recipient envelope unwraps DEK |
+
+Do not accept literal secrets through ordinary command-line arguments. In particular, do not implement --unlock KEY: removing an entry from process.argv does not reliably remove it from the operating-system command line or shell history.
+
+For generated-key mode, export the 32-byte recovery key separately from the protected artifact and communicate that it cannot be recovered from the bundle. For password mode, use a controlled prompt or an explicitly documented automation input. The exact build-time credential interface is a Phase 1/2 CLI decision; do not accidentally reuse the unsafe legacy argv interface.
+
+### 6.1 Existing --key behavior
+
+The current CLI's --key LEGACY_SECRET is not a payload-encryption key. It accepts arbitrary strings and feeds the legacy buildExternalProof() flow, including the SHA256("jsc_uk:" + keySecret) derivation. It is a local VM-initialization proof mechanism, not an AEAD encryption scheme or password KDF.
+
+Changing --key to mean a 32-byte high-entropy key is an intentional CLI behavior change.
+
+Phase 1 must inventory and classify all current uses in:
+- jscloak.js argument parsing and help.
+- src/packager.js and buildExternalProof().
+- README.md and SECURITY.md.
+- tests/test_jscloak.mjs.
+- tests/vm-conformance/phase5.test.cjs.
+- tests/vm-conformance/phase6.test.cjs.
+- Any scripts, fixtures, docs, or CI workflows using --key or --key-env.
+
+Migrate legacy tests that use short, human-readable strings to password-mode tests. Create new symmetric-key tests using exactly 32 bytes of high-entropy key material. Preserve --key-env as the runtime environment-variable selector where compatible, with JSCLOAK_KEY as the default for symmetric-key mode.
+
+The legacy external-proof mechanism must either be retired from the new locked path or explicitly isolated as a legacy non-encryption feature with clear naming and documentation. It must not masquerade as vault encryption. Do not preserve ambiguous old semantics silently under the new --key name.
+
+## 7. Minimal Cryptographic Loader and packaging behavior
+
+### 7.1 Template selection
+
+When any locked-mode option is active (--key, --password, or --recipients), packager.js must select a dedicated Minimal Cryptographic Loader template.
+
+This is a separate packaging path, not a normal-template variant with an expanding collection of conditionals.
+
+The standard launcher remains unchanged for non-locked builds.
+
+### 7.2 Components excluded from locked artifacts
+
+- Embedded outer metadata decryption key.
+- Existing self-decrypting outer metadata layer.
+- Existing outer SHA-256 counter-stream/S-box decryption machinery.
+- Outer zlib decompression path.
+- AST fallback source or execution path.
+- Plaintext source or residual AST representation.
+- Unencrypted alternative payload path.
+- Legacy key-proof material that is not part of the new envelope contract.
+
+Do not confuse removal of outer decompression with a ban on compression. The VM image may be compressed before encryption and decompressed only after successful authentication, subject to strict resource limits.
+
+### 7.3 Loader responsibilities
+
+The loader should do only the following:
+
+1. Parse and validate the minimal public envelope metadata.
+2. Resolve the credential source.
+3. Recover the DEK according to the envelope type.
+4. Authenticate and decrypt the complete payload.
+5. Clear the input credential and temporary KEK/wrapping material as soon as their operations finish.
+6. Decompress the authenticated payload if declared.
+7. Initialize the permitted VM runtime.
+8. Clear the DEK and release the plaintext image when the interpreter no longer needs it.
+9. Return generic, bounded errors without disclosing secrets or unauthenticated plaintext.
+
+The loader should not become a general-purpose secret manager, licensing framework, update manager, or policy engine.
+
+## 8. Runtime tiers and build-profile contract
+
+The vault/loader choice and build profile are independent axes.
+
+| Build profile | Native .node | WASM VM | JavaScript VM |
+|---|---|---|---|
+| native (default) | Required | Not packaged | Not packaged |
+| portable (explicit opt-in) | Included when built | Included when built unless disabled | Included |
+
+This preserves the existing SECURITY.md policy. A native build must never silently downgrade into an inspectable JavaScript VM fallback. Portable profile warnings and runtime notices remain in force.
+
+### 8.1 Tier 1: Native .node
+
+- Implement the same envelope and crypto contract as the other tiers.
+- Use a maintained C crypto provider selected in Phase 2.
+- Do not link against private or undocumented Node/OpenSSL internals.
+- Keep the payload in native-controlled buffers where the chosen architecture allows.
+- Do not initialize the VM until the complete AEAD verification succeeds.
+- Clear secret buffers through a shared platform-aware secure_zero() abstraction.
+
+The secure-zero abstraction must use compile-time feature detection and platform implementations:
+- Windows: SecureZeroMemory where available.
+- Linux/BSD: explicit_bzero where available.
+- macOS and other toolchains: verify the SDK/compiler-provided facility; otherwise use a reviewed volatile-write fallback.
+- memset_s may be used only where the actual C library provides Annex K support; do not assume universal availability.
+
+The abstraction should be tested in optimized release builds because the requirement is to prevent dead-store elimination. Wiping one known buffer does not guarantee that compiler, library, runtime, or allocator copies do not exist.
+
+### 8.2 Tier 2: WASM VM
+
+- Compile the selected shared C crypto sources for the WASM target where appropriate.
+- Explicitly define and inspect imports and exports; zero external imports is a goal only if the toolchain and dependency graph can support it without undesirable glue.
+- Apply strict memory and allocation limits.
+- Clear accessible key, shared-secret, and temporary plaintext buffers on a best-effort basis.
+- Treat WASM linear memory as readable by the host JavaScript context when it has access to the corresponding WebAssembly.Memory; WASM is not OS-isolated secret memory.
+- Do not claim that WASM prevents memory inspection by the host.
+
+The host JS side must clear its own mutable key buffer after the WASM call no longer requires it. The WASM side must clear its own buffers when their lifetimes end. Do not claim this removes all copies made by the JS engine or runtime.
+
+### 8.3 Tier 3: JavaScript VM fallback (Node.js only in v1)
+
+- Explicitly scope the JavaScript VM fallback to Node.js, not browsers.
+- Use node:crypto for supported native cryptographic APIs, including ChaCha20-Poly1305, where appropriate.
+- Do not introduce a homegrown pure-JS ChaCha20-Poly1305, X25519, or HPKE implementation.
+- Do not assume the Node 24 Argon2 API exists on Node 22.
+- Resolve the shared Argon2id and HPKE requirement through the Phase 2 provider design. If the selected C implementation requires a small crypto-only WASM helper for the JS VM tier, document it as a separate support component and test its availability independently of the WASM VM tier.
+- Ensure --no-wasm behavior is defined: the JS VM fallback must not silently become unable to process password/recipient envelopes. Either the portable build retains the minimal crypto helper required for those modes, or the affected mode/runtime combination is rejected at build time with a clear explanation.
+
+Browser execution is deferred. Revisit the AEAD choice only if browser Tier 3 support becomes an explicit requirement.
+
+### 8.4 Runtime fallback rules
+
+A fallback may occur only to another explicitly packaged and vault-compatible runtime when the selected runtime is absent or unavailable according to the existing profile policy.
+
+The following are never fallback conditions:
+- Incorrect credential.
+- Failed key unwrap.
+- Invalid AEAD tag.
+- Modified authenticated metadata.
+- Unsupported envelope version.
+- Corrupted ciphertext.
+- Decompression-limit violation.
+- VM authentication-boundary violation.
+
+None may cause AST execution, plaintext recovery, or standard-launcher execution.
+## 9. Strict VM-only policy for locked builds
+
+The existing compiler supports selective/partial VM compilation. When code is not eligible for the VM, it can retain module-level JavaScript and AST-transformed functions in the outer launcher. This conflicts with the Minimal Cryptographic Loader's promise that the protected program structure lives inside the encrypted VM payload.
+
+**v1 decision: strict VM-only locked builds (Option A).**
+
+- Every module and executable source construct required by the program must be represented in the VM payload.
+- Any residual AST/module source, unsupported syntax, excluded function, or non-VM-eligible construct causes a build-time error.
+- The error must identify the affected file and, where possible, function or construct.
+- No plaintext fallback is emitted.
+- --selective, --skip-vm, and other partial-VM combinations must be rejected for locked builds whenever they leave executable source outside the VM.
+- Ordinary non-locked selective builds retain their existing behavior.
+- JSON/module handling must be reviewed so that data or generated wrappers do not accidentally create an unencrypted execution path.
+
+A future mixed-content format could place AST-transformed modules inside the authenticated encrypted payload and unpack them only after authentication. That would expose those modules to runtime inspection after unlock and would require an explicit portable execution contract. Defer this to a separate proposal; it is not part of v1.
+
+## 10. Credential acquisition and minimal loader UX
+
+The loader should support only the agreed minimal mechanisms. It is not a general credential-provider framework.
+
+### 10.1 Resolution order
+
+1. Read the mode-appropriate environment variable.
+2. If absent, check the OS-backed remembered DEK when remember support is enabled.
+3. If no remembered credential is available and a controlling TTY exists, prompt interactively.
+4. If no source is available, exit with an actionable non-interactive error.
+
+A credential explicitly supplied through the environment but rejected by authentication must not silently trigger a different source. This avoids confusing source selection and hidden fallback behavior.
+
+Keep the existing JSCLOAK_KEY convention for symmetric-key mode and --key-env custom-variable selection where compatible. Password and recipient modes may define their own mode-appropriate environment input, but avoid multiplying configuration knobs without a real integration need.
+
+### 10.2 Explicitly excluded credential transports
+
+Do not include the following in v1:
+- --unlock SECRET.
+- --key-file.
+- --key-stdin.
+- --key-fd.
+
+Literal argv secrets are unsafe because removing an argument from process.argv does not reliably remove it from the operating-system command line or shell history. File/descriptor transports can be considered later if concrete user workflows require them.
+
+### 10.3 Interactive prompt
+
+- Prompt through the controlling terminal rather than application stdin/stdout.
+- Linux/macOS should use /dev/tty; Windows should use the corresponding console devices/APIs.
+- Hide input; prefer no visible mask rather than printing one character per keystroke.
+- Support passphrase and encoded-key input appropriate to the selected mode.
+- Handle Enter, Backspace, Ctrl+C, EOF, and invalid encoding.
+- Restore terminal echo/raw mode on all normal, error, cancellation, and termination paths.
+- Never print the credential.
+- Do not contaminate stdout, because the protected application may pipe output into another program.
+- Display a short public bundle fingerprint and the expected credential type/format.
+- Do not assume Base58 encodings of 32-byte values always have a fixed character count.
+
+The prompt is Node.js-terminal UX in v1. Browser prompt behavior is out of scope.
+
+### 10.4 Generic authentication errors and retries
+
+Use one externally visible error for invalid credentials and payload-authentication failure, for example:
+
+~~~text
+Unable to unlock.
+The credential is invalid or the protected payload is corrupted.
+~~~
+
+Do not expose whether the key was wrong or ciphertext/tag data was modified.
+
+Allow the initial attempt plus at most two interactive retries for likely typing errors. Retries are a UX feature, not a meaningful cryptographic rate limiter; a local user can restart the process. Do not retry silently through a different credential source.
+
+On cancellation, terminate without initializing the VM.
+
+### 10.5 Remember and forget
+
+Keep a small optional remember/forget feature using the operating system's credential storage. Do not create a custom plaintext .seal file or derive a secret from machine identifiers.
+
+- --remember: after a successful unlock, ask for consent and store the recovered DEK in the user's OS credential store.
+- --forget: remove the remembered credential for this build and exit without running the protected program.
+- Associate entries with the artifact's public bundle ID and a format/version namespace.
+- Store the DEK, not the original password or recipient private key.
+- If no supported credential service is available or the user's session keyring is locked, report that remembering is unavailable and continue with the already successful unlock; do not write an unprotected substitute.
+- Do not silently create a custom file-based fallback.
+
+Platform candidates:
+- Windows: user-bound DPAPI; avoid machine-wide protection for ordinary per-user remembering.
+- macOS: Keychain Services.
+- Linux: Secret Service when an appropriate session service is available.
+
+Remembered DEK storage is a convenience/access-control tradeoff. A process running with the same user's privileges may be able to request or use the stored credential. --forget removes the local entry; it does not revoke copied DEKs or invalidate other artifacts.
+
+## 11. Memory and secret lifecycle
+
+Treat every credential and key as sensitive. Prefer mutable byte buffers to immutable JavaScript strings wherever practical.
+
+| Material | Clear/release point |
+|---|---|
+| Input symmetric-key bytes | After DEK unwrap/recovery |
+| Passphrase bytes | Immediately after Argon2id derivation |
+| Argon2id KEK | Immediately after DEK recovery |
+| HPKE ephemeral/shared/wrapping material | Immediately after DEK recovery |
+| DEK | After payload decryption and authentication; retain only as long as a remembered-store operation requires it |
+| Decrypted VM image | After the VM interpreter no longer references it |
+| Terminal input buffers | Immediately after credential parsing/authentication attempt |
+
+Requirements:
+- Native C uses the approved secure_zero() abstraction.
+- WASM clears accessible local buffers and the host clears its own mutable arrays.
+- JavaScript clears mutable Buffer/Uint8Array instances after use.
+- Avoid unnecessary conversion to immutable strings.
+- Avoid logging keys, passphrases, private keys, KEKs, DEKs, plaintext VM images, or sensitive intermediate state.
+- Ensure error paths, retries, cancellation, and runtime initialization failures perform the same cleanup.
+- Document that runtimes may make internal copies; clearing a visible buffer is best-effort, not proof that all copies disappeared.
+
+The decrypted VM image must remain available while execution requires it. Never clear it before interpreter consumption completes.
+
+## 12. Implementation phases and deliverables
+
+The workstream is split into gated phases. Do not implement every runtime and key mode simultaneously.
+
+### Phase 0 — Experimental branch and baseline
+
+**Tasks**
+- Confirm clean testing worktree and synchronized refs.
+- Confirm the base commit and record the CI status.
+- Create experimental/crypto-loader from the current origin/testing.
+- Push the branch and keep main and testing unchanged.
+- Add this plan at the repository root.
+
+**Exit criteria**
+- Experimental branch exists locally and remotely.
+- Branch base is recorded.
+- Stable branches are unchanged.
+- Plan document is committed.
+- CI baseline limitations are documented accurately.
+
+### Phase 1 — Repository and compatibility audit
+
+**Tasks**
+- Trace packager.js, standard templates, metadata decryption, outer zlib path, AST fallback, native loader, WASM loader, and JS VM fallback.
+- Trace encryptEnvelopeBlob, custom S-box/CBC-like code, CRC32 checks, buildExternalProof(), ukh, pch, metaDigest, shareA, shareB, tblDigest, and all consumers.
+- Map build profiles and ensure native default/portable opt-in contract is preserved.
+- Inventory every --key and --key-env use in source, README, SECURITY, tests, fixtures, scripts, and CI.
+- Identify all compiler paths that leave module or function source outside the VM, especially --selective, --vm-only, --skip-vm, JSON modules, and unsupported syntax.
+- Verify Node 22/24 API availability for the Node-only Tier 3.
+- Audit target native toolchains and current C/WASM build commands.
+- Audit whether WASM VM compilation can be disabled while a small crypto helper remains available.
+- Record supported platforms and current crypto dependency/license constraints.
+
+**Deliverables**
+- Existing architecture map.
+- Legacy CLI migration matrix.
+- VM eligibility matrix for locked mode.
+- Runtime/crypto API compatibility table.
+- No source behavior changes.
+
+**Exit criteria**
+- Every existing cryptographic and fallback path has an identified owner and disposition.
+- Strict VM-only checks can be placed at a deterministic build boundary.
+- All current --key tests and docs have a migration path.
+
+### Phase 2 — Threat model and provider-selection prototype
+
+**Tasks**
+- Finalize security objectives and explicit non-goals.
+- Prototype ChaCha20-Poly1305 in native C, WASM, and Node.js.
+- Evaluate candidate C providers for X25519, HKDF-SHA256, ChaCha20-Poly1305, HPKE, Argon2id, secure wiping, and WASM suitability.
+- Confirm full RFC 9180 HPKE conformance with test vectors.
+- Compare Monocypher's current Argon2id and primitive support with the PHC reference C implementation.
+- Evaluate HACL* API maturity, maintenance and license risks.
+- Confirm static linking and Windows/macOS/Linux compatibility without depending on Node's private OpenSSL symbols.
+- Benchmark Argon2id parameters, especially a memory-constrained profile around RFC 9106's 64 MiB recommendation.
+- Establish maximum accepted KDF parameters and WASM memory budget.
+- Verify license compatibility with JSCloak's MIT distribution.
+
+**Deliverables**
+- Crypto provider decision record.
+- Dependency/license inventory.
+- Native/WASM proof-of-concept.
+- RFC 9180 and Argon2id vector results.
+- Argon2id performance/memory measurements.
+- Runtime support decision.
+
+**Exit criteria**
+- One maintainable provider strategy covers the required native and WASM operations, or any justified split is documented.
+- No unverified custom HPKE protocol remains.
+- All selected primitives have reproducible conformance tests.
+
+### Phase 3 — Envelope specification and reference parser
+
+**Tasks**
+- Define canonical binary fields, lengths, byte order, suite IDs, versioning, and size limits.
+- Define AAD serialization exactly.
+- Define key-envelope encodings for symmetric key, password, and HPKE.
+- Define bundle ID generation and public fingerprint display.
+- Define compression metadata and decompression limits.
+- Implement a parser/reference serializer independent of the VM execution path.
+- Add malformed, truncated, duplicate-field, overflow, unknown-version, and oversized-input tests.
+
+**Deliverables**
+- Versioned envelope specification.
+- Reference serializer/parser.
+- Golden binary fixtures.
+- Malformed-input test suite.
+
+**Exit criteria**
+- Every field is unambiguous and bounded.
+- Unknown critical fields/versions reject safely.
+- Parser cannot allocate based solely on untrusted, unchecked lengths.
+- AAD reconstruction is identical across test implementations.
+
+### Phase 4 — Payload encryption and DEK/key-envelope foundation
+
+**Tasks**
+- Generate per-artifact random DEKs and payload nonces.
+- Encrypt serialized VM payloads with ChaCha20-Poly1305.
+- Implement symmetric key wrapping.
+- Implement Argon2id password wrapping.
+- Implement HPKE recipient wrapping using the approved RFC 9180 implementation.
+- Enforce nonce, key-size, salt, KDF-limit, and recipient validation.
+- Ensure key wrapping and payload encryption remain separate modules.
+- Ensure --key, --password, and --recipients are mutually exclusive in v1.
+- Generate common vectors and cross-implementation round-trip tests.
+
+**Deliverables**
+- Payload encryption module.
+- Three DEK-recovery modes.
+- Key generation/export behavior.
+- Key-envelope tests and fixtures.
+
+**Exit criteria**
+- All modes recover the same DEK representation.
+- Wrong inputs fail authentication.
+- Secret values are not emitted in logs or artifact contents.
+- No custom cipher or unsalted fast password hash remains in the locked path.
+
+### Phase 5 — Minimal Cryptographic Loader and packager separation
+
+**Tasks**
+- Add a dedicated loader template/module.
+- Make packager.js choose standard or minimal loader at one explicit decision point.
+- Route all locked flags to the minimal template.
+- Remove outer metadata decryption, embedded outer keys, outer S-box/stream logic, AST fallback, and plaintext alternatives from locked artifacts.
+- Include only the selected profile's permitted runtime components.
+- Authenticate the entire payload before decompression and VM initialization.
+- Add static-artifact tests for absence of legacy launcher and AST strings/components.
+
+**Deliverables**
+- Minimal loader template.
+- Explicit packaging-path selector.
+- Locked artifact static-inspection tests.
+- Standard-build regression tests.
+
+**Exit criteria**
+- Every locked mode emits the minimal loader.
+- Non-locked artifacts retain standard behavior.
+- No locked artifact contains AST fallback or an unencrypted executable source path.
+- VM initialization cannot run before AEAD authentication.
+
+### Phase 6 — Strict locked-build compiler integration
+
+**Tasks**
+- Add a build-time eligibility validation for complete VM representation.
+- Reject unsupported/non-VM-eligible constructs with file/function diagnostics.
+- Reject locked --selective, --skip-vm, or partial VM selections when they leave executable AST content.
+- Preserve normal non-locked selective behavior.
+- Verify JSON modules, module wrappers, generated code, and imported modules do not bypass the strict check.
+- Add positive tests for fully eligible projects and negative tests for partial/unsupported projects.
+
+**Deliverables**
+- Strict VM-only locked mode.
+- Deterministic and actionable build errors.
+- Selective-mode regression coverage.
+
+**Exit criteria**
+- A successful locked build has no executable AST/source payload outside the encrypted VM image.
+- Unsupported content fails before artifact emission.
+- Existing non-locked selective tests pass unchanged.
+
+### Phase 7 — Runtime integration
+
+**Tasks**
+- Integrate native C crypto and loader path.
+- Implement platform-aware secure_zero() and optimized-build tests.
+- Compile the same approved C crypto sources for WASM.
+- Define and audit WASM imports/exports and memory caps.
+- Implement the Node-only JS VM unlock path without homegrown cryptography.
+- Resolve Argon2id/HPKE behavior for Node 22 and 24; if the selected C implementation requires a small crypto-only WASM helper for the JS VM tier, package and test it independently of the WASM VM tier.
+- Define portable behavior when --no-wasm is requested.
+- Ensure profile rules prevent native builds from shipping WASM/JS VM fallback.
+- Ensure all runtime tiers authenticate before VM initialization and follow the same error contract.
+
+**Deliverables**
+- Native loader integration.
+- WASM loader integration.
+- Node.js VM fallback integration.
+- Cross-runtime fixtures and test harness.
+
+**Exit criteria**
+- Supported runtimes decrypt the same artifact.
+- Node 22 and Node 24 work within the declared feature matrix.
+- No runtime fallback bypasses a cryptographic failure.
+- No browser support is implied or accidentally tested as a product guarantee.
+
+### Phase 8 — Credential UX, remember/forget, and cleanup
+
+**Tasks**
+- Read mode-appropriate environment credential early.
+- Preserve JSCLOAK_KEY and compatible --key-env behavior for symmetric-key mode.
+- Add interactive hidden TTY input using the controlling terminal, separate from application stdin/stdout.
+- Support Windows and POSIX terminal behavior; restore terminal state on success, failure, cancellation, and signals.
+- Add public bundle fingerprint and credential-format hint.
+- Add generic authentication error and at most two interactive retries.
+- Add optional --remember prompt after successful authentication and store the DEK through OS credential storage.
+- Add --forget to remove the build-specific remembered DEK and exit without executing the program.
+- If an OS credential service is unavailable, continue only with the already acquired credential and report that remembering is unavailable.
+- Clear mutable credential and key buffers on all code paths.
+- Do not add literal --unlock, keyfile, stdin, or arbitrary fd transports in v1.
+
+**Deliverables**
+- Credential-resolution helper.
+- TTY prompt and restoration tests.
+- Remember/forget adapters.
+- Error and cleanup regression tests.
+
+**Exit criteria**
+- Piped application stdin/stdout remain usable.
+- No prompt text is written to application stdout.
+- Wrong credentials produce one generic error.
+- Retries are bounded.
+- Remembering never writes a plaintext credential file.
+- Missing OS keyring never causes an insecure file fallback.
+- All accessible temporary buffers are cleared on every exit path.
+
+### Phase 9 — Security testing, fuzzing, and regression
+
+**Tasks**
+- Test wrong key, wrong password, wrong recipient private key, tampered ciphertext, tag, nonce, and authenticated metadata.
+- Test malformed and oversized envelope inputs.
+- Test KDF resource limits and adversarial KDF parameters.
+- Test decompression bounds and malformed compressed payloads.
+- Instrument the loader to prove no VM execution occurs before authentication.
+- Verify no partial plaintext reaches the interpreter.
+- Inspect generated native and portable artifacts for excluded outer metadata/AST components.
+- Fuzz envelope parsing and relevant length/metadata handling.
+- Test secure-zero behavior in optimized native builds across available toolchains.
+- Test WASM memory/import/export constraints.
+- Test credential retries, cancellation, terminal restoration, environment-variable cleanup, remember/forget, and piped stdout/stderr/stdin behavior.
+- Run existing JSCloak test suite and cross-platform CI.
+- Maintain distinction between full-suite platform CI and tests that are inherently OS-specific.
+
+**Deliverables**
+- Security regression suite.
+- Parser fuzz harness.
+- Artifact inspection tests.
+- Cross-platform CI evidence.
+- Known limitations and residual-risk record.
+
+**Exit criteria**
+- No open critical/high issue in envelope parsing, authentication ordering, key handling, or runtime fallback.
+- Existing regression suite passes.
+- Required matrix jobs pass or infrastructure-only failures are explicitly documented and rerun.
+- Artifact inspection confirms the packaging boundary.
+
+### Phase 10 — Documentation and experimental closure
+
+**Tasks**
+- Update README CLI documentation and explain the distinction between ordinary obfuscation and encrypted packaging.
+- Update SECURITY.md with threat model, cryptographic construction, runtime/profile behavior, memory limitations, remember/forget behavior, and residual risks.
+- Update DEVELOPMENT_ROADMAP.md with milestone state and next actions.
+- Add the envelope and key-management specification to the appropriate documentation location.
+- Document CLI breaking changes from legacy --key to high-entropy key mode and the new --password mode.
+- Record provider versions, licenses, supported runtimes, known caveats, and reproducible tests.
+- Review the complete experimental diff and CI results.
+- Do not merge automatically.
+
+**Deliverables**
+- Complete user documentation.
+- Maintainer format/provider notes.
+- Review-ready experimental branch.
+
+**Exit criteria**
+- Documentation describes only tested behavior.
+- All acceptance criteria pass.
+- Branch is ready for explicit review and merge authorization.
+
+## 13. Testing strategy and compatibility matrix
+
+### 13.1 Existing project CI baseline
+
+Use the established matrix:
+
+| Platform | Node 22 | Node 24 |
+|---|---:|---:|
+| Ubuntu 24.04 | Required | Required |
+| macOS 26 | Required | Required |
+| Windows 2022 | Required | Required |
+
+At plan creation:
+- The last full six-job green run was run 52554388620 on commit 28f26cd.
+- The latest documentation commit b1b92a1 run 52712423994 passed Ubuntu 24.04 and Windows 2022 jobs, while both macOS jobs were cancelled because hosted runners could not be acquired.
+- Treat the latter as an infrastructure-limited run, not as a six-job pass and not as evidence of source-test failure. Re-run the affected jobs when hosted capacity permits.
+
+CI links:
+- [Last full six-job pass](https://github.com/anggiAnand/jscloak/actions/runs/52554388620)
+- [Latest baseline run with macOS runner acquisition failure](https://github.com/anggiAnand/jscloak/actions/runs/52712423994)
+
+### 13.2 Cryptographic tests
+
+- Official ChaCha20-Poly1305 test vectors.
+- Argon2id test vectors.
+- RFC 9180 HPKE test vectors for the selected suite.
+- DEK wrapping/unwrapping round trips.
+- Correct and incorrect credential tests.
+- Nonce/key handling tests.
+- AAD/header binding tests.
+- Cross-runtime golden vectors.
+- Independent implementation interoperability where practical.
+
+### 13.3 Authentication-boundary tests
+
+The suite must prove:
+- A wrong credential never initializes the VM.
+- A modified ciphertext never initializes the VM.
+- A modified authenticated header never initializes the VM.
+- Partial AEAD output never reaches the VM.
+- Decompression is not run before authentication.
+- A missing runtime may select only an explicitly packaged, vault-compatible runtime.
+- Cryptographic failure never triggers fallback.
+- AST or standard-launcher execution is impossible in locked mode.
+
+### 13.4 Profile and artifact tests
+
+For native locked artifacts:
+- Native addon is present and required.
+- WASM VM and JS VM fallback are absent.
+- Minimal loader is selected.
+- Outer metadata key/decryption layer is absent.
+- AST payload/fallback is absent.
+
+For portable locked artifacts:
+- Only configured tiers are present.
+- Every included tier reads the same envelope format.
+- JavaScript fallback is Node-only in v1.
+- The existing fallback warning and runtime notice remain applicable.
+- --no-wasm behavior does not strand an included JS tier without the required crypto functionality.
+
+For non-locked artifacts:
+- Existing standard launcher and current behavior remain.
+- No mandatory credential prompt or encrypted-envelope behavior is introduced.
+
+### 13.5 Credential and terminal tests
+
+- Environment variable present and valid.
+- Environment variable absent with TTY prompt.
+- Environment variable absent in non-interactive context.
+- Explicit invalid environment credential fails without silent source switching.
+- TTY success, retry, cancellation, Ctrl+C, EOF, and restoration.
+- Piped application stdout remains byte-for-byte clean.
+- Piped application stdin remains available because credential prompting uses the controlling terminal.
+- --remember and --forget behavior per supported OS keyring.
+- Missing/locked credential-store service.
+- Repeated runs with a remembered DEK.
+- Clearing of mutable key buffers after each branch.
+
+## 14. Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Bespoke or incomplete HPKE construction | Select a maintained provider and require RFC 9180 vectors |
+| Different crypto behavior between native and WASM | Shared C source, common envelope, golden vectors |
+| Argon2id exhausts memory through forged metadata | Validate KDF parameters before allocation; hard caps |
+| WASM memory exposed to host JS | Treat as host-readable; do not claim isolation |
+| Native secure-zero optimized away | Use platform secure-zero APIs/verified fallback and optimized-build tests |
+| Node 22 lacks built-in Argon2 | Shared C implementation; do not rely on Node 24-only API |
+| --key breaking compatibility | Explicit migration inventory and tests |
+| Selective compiler leaves AST outside payload | Strict VM-only validation before packaging |
+| Portable fallback exposes VM representation | Explicit warning; keep native profile default |
+| Remembered DEK accessible to same-user processes | Document as convenience/access-control tradeoff; use OS credential store |
+| Credential leaked through argv/logs | No literal --unlock; redact diagnostics and avoid argv secrets |
+| Key cleanup incomplete due runtime copies | Mutable buffers and best-effort cleanup; document limits |
+| CI runner unavailable | Distinguish infrastructure cancellation from test failure and rerun |
+| Scope expands into a vault product | Keep loader responsibilities narrow; defer unrelated features |
+
+## 15. Definition of done
+
+- [ ] Experimental branch is isolated from main and testing.
+- [ ] Existing cryptographic and packaging paths are fully audited.
+- [ ] Threat model and non-goals are documented.
+- [ ] Crypto provider and licensing are reviewed.
+- [ ] ChaCha20-Poly1305 implementation passes test vectors.
+- [ ] Argon2id implementation works on Node 22/24 supported paths and WASM.
+- [ ] HPKE implementation passes RFC 9180 vectors.
+- [ ] Versioned envelope and AAD contract are specified.
+- [ ] Fresh per-build DEK and key-envelope modes work.
+- [ ] --key, --password, and --recipients are unambiguous and tested.
+- [ ] Legacy buildExternalProof() is retired from or clearly isolated from locked packaging.
+- [ ] packager.js selects the Minimal Cryptographic Loader for every locked build.
+- [ ] Locked builds exclude outer self-decryption and AST fallback.
+- [ ] Strict VM-only eligibility rejects residual source content.
+- [ ] Native and WASM use the approved shared C crypto implementation.
+- [ ] Tier 3 is explicitly Node-only for v1.
+- [ ] Native profile includes no JS/WASM VM fallback.
+- [ ] Portable profile includes only permitted, tested tiers.
+- [ ] AEAD authentication completes before decompression and VM initialization.
+- [ ] Environment variable and interactive prompt work without stdout pollution.
+- [ ] Remember/forget uses OS credential storage and has no plaintext file fallback.
+- [ ] Generic authentication errors and bounded retries work.
+- [ ] Mutable secrets are cleared on all reachable exit paths, best-effort.
+- [ ] Fuzzing, negative tests, and cross-platform regression CI pass.
+- [ ] README, SECURITY, roadmap, and technical specifications are updated.
+- [ ] Experimental branch is reviewed before any merge.
+
+## 16. Branch, file, and merge policy
+
+**Branch:** experimental/crypto-loader  
+**Base:** latest verified origin/testing at plan creation (b1b92a1).  
+**Plan file:** CRYPTOGRAPHIC_LOADER_PLAN.md at the repository root.
+
+All implementation work for this feature stays on the experimental branch until the workstream is complete. Do not modify main or testing directly. Do not merge automatically after CI passes. Merge into testing and then main only after review and explicit authorization.
+
+The repository's reports/ directory was intentionally removed from project history and is not recreated by this work. This plan is maintained at the repository root instead.
+
+The initial commit on the experimental branch should contain the plan only. Subsequent implementation work should be split into reviewable commits aligned with the phases above.
+
+## 17. Reference specifications and documentation
+
+- [RFC 9180: Hybrid Public Key Encryption](https://www.rfc-editor.org/rfc/rfc9180)
+- [RFC 9106: Argon2 Memory-Hard Function](https://www.rfc-editor.org/rfc/rfc9106)
+- [Node.js Crypto API](https://nodejs.org/api/crypto.html)
+- [Node.js TTY API](https://nodejs.org/api/tty.html)
+- [Monocypher documentation](https://monocypher.org/manual/)
+- [HACL* project](https://github.com/hacl-star/hacl-star)
+
+These references are starting points for implementation review. They do not constitute approval of any particular dependency version or prove that a candidate library satisfies the complete requirements. The provider-selection phase must record exact versions, licenses, supported APIs, and test evidence.
+
+---
+
+**Planning boundary:** this document defines the intended architecture, decisions, implementation phases, and acceptance criteria. It does not claim that encrypted packaging, key management, or runtime integration has already been implemented.
