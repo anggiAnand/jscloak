@@ -157,6 +157,8 @@ Install the optional TypeScript peer dependency first when running TypeScript in
 
 When changing compiler or runtime code, add focused regression coverage and run the complete suite. Report platform-specific skips and toolchain limitations accurately.
 
+The hosted CI matrix was last fully validated by [run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620): Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x (all six jobs passed).
+
 ## Project layout
 
 | Path | Purpose |

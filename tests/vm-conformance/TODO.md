@@ -1,6 +1,6 @@
 # VM Conformance and Security TODO Registry
 
-**Status:** Phases 0–8 closed; Phase 9 partially validated with one macOS matrix job outstanding
+**Status:** Phases 0–9 closed; all six hosted Phase 9 matrix jobs passed on 2026-12-30
 **Work copy:** `jscloak-workcopy`
 **Registered by:** `tests/vm-conformance/todo.test.cjs`
 **Imported from:** `tests/test_jscloak.mjs`
@@ -47,7 +47,8 @@ Those tests are not discarded. The completed Phase 0 inventory is in phase docum
 | Phase 6 — native-first profiles and fallback policy | 6 focused behavioural checks | COMPLETE (native default, portable opt-in, warning and fail-closed policy) |
 | Phase 7 — cryptographic inventory and design audit | 1 focused reference-vector test + source audit | COMPLETE (no production crypto redesign) |
 | Phase 8 — anti-debug policy separation | 9 work items (AD-01–AD-09); focused policy suite + updated AUDIT-02/PROTECT-05 regressions | COMPLETE (65/65 integrated regression tests pass) |
-| **Active TODOs** | **0** | **No active test placeholders; Phase 8 closed for its Linux/Node evidence scope** |
+| Phase 9 — cross-platform CI | Six hosted jobs: Ubuntu 24.04, macOS 26, Windows 2022 × Node.js 22/24 | COMPLETE (6/6 passed in run 52554388620) |
+| **Active TODOs** | **0** | **No active test placeholders; Phases 0–9 closed for their documented evidence scope** |
 
 
 ## Phase 0 completion record
@@ -1214,9 +1215,9 @@ The current active TODO queue is empty. BASE-04, BACK-01 through BACK-04, IMAGE-
 - Do not mark a roadmap phase complete merely because its TODOs exist or its tests have been authored.
 - Do not claim backend parity if the launcher could have silently selected another backend.
 
-## Immediate next work
+## Historical next-work checkpoint (recorded before Phase 7)
 
-Proceed to Phase 7 — cryptographic inventory and design audit. Phase 6 has changed profile defaults and fallback policy; retain the Phase 6 regression suite and keep platform claims scoped to what is executed and verified.
+At the time this checkpoint was recorded, the next work was Phase 7 — cryptographic inventory and design audit. Phase 6 had changed profile defaults and fallback policy; its regression suite and evidence-scope constraints remain part of the historical record.
 
 **Phase 4 verification (2026-12-29):** Four focused tests in tests/vm-conformance/phase4.test.cjs pass across native, WASM, and fallback. The combined lifecycle/audit command passes 7/7 (PHASE-4, AUDIT-03, AUDIT-11). The native sanitizer workload passes with ASan/UBSan enabled; see phase documentation **Phase 4 full-suite checkpoint (2026-12-29):** npm test — 51 total; 45 passed; 0 failed; 0 skipped; 6 Phase 5 TODOs; 95.648 seconds. Evidence: phase documentation and phase documentation
 
@@ -1245,7 +1246,7 @@ Focused evidence: `node --test tests/vm-conformance/phase6.test.cjs` — 6 passe
 - Integrated npm test result: 59 total, 59 passed, 0 failed, 0 skipped, 0 TODO; 145.011 seconds. Evidence: phase documentation
 - No production cryptographic primitive or runtime behaviour was changed.
 
-The next planned work is Phase 9 — hosted cross-platform CI for supported Linux, Windows, and macOS targets.
+The next planned step after the Phase 7 audit was Phase 8 policy separation, followed by Phase 9 hosted cross-platform CI; both phases are now closed below.
 
 
 ---
@@ -1264,23 +1265,27 @@ The next planned work is Phase 9 — hosted cross-platform CI for supported Linu
 
 Focused Phase 8: 6 total, 6 passed, 0 failed, 0 skipped, 0 TODO. Updated [AUDIT-02] also tests injected post-init signal behaviour in both enforce (rejects) and observe (continues) modes. Final full integration: 65 total, 65 passed, 0 failed, 0 skipped, 0 TODO; 126.735 seconds. This run includes the paired post-init periodic signal check for both enforce and observe modes. Evidence: phase documentation
 
-Platform boundary: Linux x86_64 / Node.js runtime tested. macOS and Windows detector paths remain source-inspected and await Phase 9 CI. The policy does not provide whole-artifact observation in portable mode or tamper resistance against a device owner.
+Platform boundary: the positive-signal integration fixtures use Linux x86_64 / Node.js and `LD_PRELOAD`. Phase 9 subsequently passed the complete build/test suite on macOS 26 and Windows 2022 (both Node.js versions), in addition to Linux. That confirms cross-platform suite execution but does not claim identical OS-specific signal-injection coverage. The policy does not provide whole-artifact observation in portable mode or tamper resistance against a device owner.
 
-The next planned work is Phase 9 — hosted cross-platform CI for supported Linux, Windows, and macOS targets.
+At the time this Phase 8 checkpoint was recorded, Phase 9 hosted cross-platform CI was the next step. Its completed matrix is recorded immediately below.
 
 
 ---
 
-## Phase 9 execution record — sixth hosted run partially validated
+## Phase 9 completion record — all six hosted jobs passed
 
-**Status:** IN PROGRESS. The GitHub Actions matrix targets Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x (six jobs). Run 52545041331 passed five jobs: Ubuntu 22/24, Windows 22/24, and macOS 24. The macOS 22 job was cancelled before execution. Local Linux TypeScript 5.9.3 full suite passes 66/66; macOS 22 hosted validation remains outstanding.
+**Status: COMPLETE (2026-12-30).** The GitHub Actions matrix targets Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x. Hosted run [52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620) passed all six jobs on commit `28f26cd`. This includes the macOS 26 / Node.js 22 job that had been cancelled in the previous run. Local Linux TypeScript 5.9.3 full suite: 66/66 passed, 0 failed, 0 skipped, 0 TODO.
 
-- Added platform-specific native linker argument generation for Windows and Node import-library discovery via `node.lib`.
-- Expanded Node header discovery to include the running Node installation directory.
-- Updated platform-specific binary format, symbol/export inspection (including the PE export table), and staged-addon deletion expectations. Linux-only preload/ptrace checks are explicitly scoped rather than presented as cross-platform evidence.
-- CI pins TypeScript 5.9.3 for `.ts` integration fixtures; macOS installs LLVM+LLD; Windows downloads the matching Node headers and `node.lib`, sets `NODE_INCLUDE_DIR`/`NODE_LIB_FILE`, and verifies compiler/linker/inspection tools.
-- Local Linux x86_64 / Node.js 26.14.0 verification: TypeScript 6.0.2 — 65 passed, 0 failed, 0 skipped, 0 TODO (121.375 seconds); TypeScript 5.9.3 before AUDIT-08 adjustment — 65/65 (126.994 seconds); final TypeScript 5.9.3 after literal one-ULP comparison — 65 passed, 0 failed, 0 skipped, 0 TODO (138.126 seconds). Full outputs: phase documentation, phase documentation, phase documentation, phase documentation, and phase documentation.
-- The workflow YAML parses successfully. Focused addon export and linker-contract checks: 2 passed.
-- First hosted run 52525703466 was unsuccessful: retired macOS 14 jobs were cancelled, Ubuntu failed on the TypeScript deprecation setting, and Windows could not resolve Node in the MSYS2 shell. Second run 52530470412: Ubuntu 24 / Node 24 passed 65/65; Ubuntu 24 / Node 22 failed only AUDIT-08 fractional-power string equality; Windows and macOS failed at prerequisite checks before tests. Third run 52533104127: both Ubuntu jobs passed; both Windows suites ran but failed on absolute-path ESM imports, Clang MSVC target/PIC flags, and loaded-DLL staging cleanup; the macOS jobs remained queued with no runner assignment. Run 4 (52536745787): Ubuntu 22/24 passed; Windows 22/24 each failed four tests with two skips; macOS jobs were cancelled. Fifth-round fixes resolved all Windows failures: run 5 (52543010973) passed Ubuntu 22/24 and Windows 22/24. macOS 26 / Node 24 ran 63 tests successfully, with 1 failure and 2 expected platform skips; AUDIT-04 failed because Apple Clang/arm64 inlined the static zeroing helper, defeating the test's symbol-name assertion. macOS 26 / Node 22 remained queued. Sixth-round local change adds `-fno-inline` only to the Darwin assembly-inspection command; focused AUDIT-04 passes locally. Run 52545041331 confirms the Darwin-only assembly inspection on macOS 26 / Node 24. The macOS 22 job was cancelled before execution; rerun it (or the full matrix) to complete Phase 9.
+| Runner | Node.js 22.x | Node.js 24.x |
+|---|---|---|
+| Ubuntu 24.04 | PASS | PASS |
+| macOS 26 | PASS | PASS |
+| Windows 2022 | PASS | PASS |
 
-**Close condition:** execute the outstanding macOS 26 / Node 22 job; review its native build/load and runtime results; then record the final matrix result in phase documentation. Do not close the Phase 9 tracker solely because the workflow file exists.
+- Windows portability work includes platform-specific linker arguments, Node-version-matched headers and import library discovery, Clang/MinGW linking, PE export parsing, ESM worker file-URL resolution, and staged-addon cleanup expectations.
+- macOS portability work includes LLVM/LLD setup and a Darwin-only no-inline flag for the assembly-inspection test; production VM code is unchanged by that test adjustment.
+- CI pins TypeScript 5.9.3 for TypeScript integration fixtures and verifies compiler, linker, and inspection-tool prerequisites before running the full suite.
+- Earlier hosted runs exposed runner, toolchain, path, linker, PE export, and ARM64 assembly-inspection failures. Those failures and the corresponding remediation sequence are retained in the historical run record above the final result.
+- The Phase 8 positive-signal fixtures use Linux-specific LD_PRELOAD integration. The successful matrix proves complete-suite execution on the three listed operating systems, not identical OS-specific signal injection on each platform.
+
+**Close condition: MET.** All six jobs in run [52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620) completed successfully. The final matrix result is recorded here and in DEVELOPMENT_ROADMAP.md and SECURITY.md. Phase 9 is closed; platform-specific integration limitations remain explicitly scoped.
