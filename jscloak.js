@@ -35,7 +35,7 @@ const { serializeLockedPayload, serializePortableLockedPayload } = require("./sr
 const { sealPayload } = require("./src/crypto/crypto");
 const { loadNativeProvider } = require("./src/crypto/native_provider");
 const { buildCryptoProvider, OUTPUT: CRYPTO_PROVIDER_OUTPUT } = require("./scripts/build-crypto-provider");
-const { buildCryptoWasmProvider, OUTPUT: CRYPTO_WASM_PROVIDER_OUTPUT } = require("./scripts/build-crypto-wasm-provider");
+const { ensureCryptoWasmProvider, OUTPUT: CRYPTO_WASM_PROVIDER_OUTPUT } = require("./scripts/build-crypto-wasm-provider");
 const { createWasmProvider } = require("./src/crypto/wasm_provider");
 
 const VERSION = "1.0.0";
@@ -479,7 +479,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     if (portableLocked) {
       // The crypto helper is independent of the optional WASM VM tier. It is
       // retained for password/recipient unlock even when --no-wasm is used.
-      buildCryptoWasmProvider();
+      ensureCryptoWasmProvider();
       providerBytes = fs.readFileSync(CRYPTO_WASM_PROVIDER_OUTPUT);
       provider = createWasmProvider(providerBytes);
     } else {

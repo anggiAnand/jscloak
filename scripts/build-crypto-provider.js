@@ -45,8 +45,20 @@ function findCompiler() {
   return compiler;
 }
 
-function buildArgs(compiler, outputPath) {
-  const nodeInclude = findNodeIncludeDir();
+function buildLinkArgs(platform, nodeLibFile = null) {
+  if (platform === "darwin") {
+    return ["-bundle", "-undefined", "dynamic_lookup", "-Wl,-dead_strip"];
+  }
+  if (platform === "win32") {
+    if (!nodeLibFile) throw new Error("node.lib was not found; set NODE_LIB_FILE or NODE_LIB_DIR.");
+    return ["-shared", "-Wl,--gc-sections", "-Wl,--exclude-all-symbols", nodeLibFile];
+  }
+  return ["-shared", "-fPIC", "-Wl,--gc-sections", "-Wl,-s"];
+}
+
+function buildArgs(compiler, outputPath, options = {}) {
+  const platform = options.platform || process.platform;
+  const nodeInclude = options.nodeInclude || findNodeIncludeDir();
   const sourceFiles = [
     path.join(ROOT, "src", "crypto", "provider_napi.c"),
     ...HACL_SOURCES.map((name) => path.join(HACL, "src", name)),
@@ -70,22 +82,17 @@ function buildArgs(compiler, outputPath) {
     ...sourceFiles,
   ];
 
-  if (process.platform === "darwin") {
-    args.push("-bundle", "-undefined", "dynamic_lookup", "-Wl,-dead_strip");
-  } else if (process.platform === "win32") {
-    args.push("-shared");
+  let nodeLib = options.nodeLibFile || null;
+  if (platform === "win32" && !nodeLib) {
     const nodeLibCandidates = [
       process.env.NODE_LIB_FILE,
       process.env.NODE_LIB_DIR ? path.join(process.env.NODE_LIB_DIR, "node.lib") : null,
       path.join(path.dirname(process.execPath), "node.lib"),
       path.join(path.resolve(path.dirname(process.execPath), ".."), "node.lib"),
     ].filter(Boolean);
-    const nodeLib = nodeLibCandidates.find((candidate) => fs.existsSync(candidate));
-    if (!nodeLib) throw new Error("node.lib was not found; set NODE_LIB_FILE or NODE_LIB_DIR.");
-    args.push(nodeLib);
-  } else {
-    args.push("-shared", "-fPIC", "-Wl,--gc-sections");
+    nodeLib = nodeLibCandidates.find((candidate) => fs.existsSync(candidate));
   }
+  args.push(...buildLinkArgs(platform, nodeLib));
 
   args.push("-o", outputPath);
   return args;
@@ -110,4 +117,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildCryptoProvider, OUTPUT };
+module.exports = { buildCryptoProvider, buildArgs, buildLinkArgs, OUTPUT };

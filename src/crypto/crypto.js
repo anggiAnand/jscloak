@@ -314,6 +314,21 @@ function openPayload(input, credentials, provider) {
   let dek = null;
   const temporaryPrivateKeys = [];
 
+  // Own and validate all recipient credentials before attempting HPKE. Invalid
+  // caller input is a TypeError; authentication failures remain generic unlock failures.
+  if (parsed.keyMode === KEY_MODE_RECIPIENTS) {
+    if (!Array.isArray(credentials.privateKeys) || credentials.privateKeys.length === 0)
+      throw unlockFailure();
+    try {
+      for (const rawPrivateKey of credentials.privateKeys) {
+        temporaryPrivateKeys.push(asBuffer(rawPrivateKey, "recipient private key", 32));
+      }
+    } catch (error) {
+      wipe(provider, ...temporaryPrivateKeys);
+      throw error;
+    }
+  }
+
   try {
     if (parsed.keyMode === KEY_MODE_SYMMETRIC) {
       symmetricKey = asBuffer(credentials.key, "symmetric key", 32);
@@ -335,24 +350,27 @@ function openPayload(input, credentials, provider) {
       const wrapped = parsed.keyEnvelope.subarray(nonceOffset + NONCE_BYTES);
       dek = provider.aeadDecrypt(kek, wrapNonce, wrapAad, wrapped);
     } else {
-      if (!Array.isArray(credentials.privateKeys) || credentials.privateKeys.length === 0)
-        throw unlockFailure();
       const entries = parseRecipientEnvelope(parsed.keyEnvelope);
       const byFingerprint = new Map(entries.map((entry) => [entry.fingerprint.toString("hex"), entry]));
-      for (const rawPrivateKey of credentials.privateKeys) {
-        let privateKey;
-        try {
-          privateKey = asBuffer(rawPrivateKey, "recipient private key", 32);
-        } catch {
-          continue;
-        }
-        temporaryPrivateKeys.push(privateKey);
+      for (const privateKey of temporaryPrivateKeys) {
         const publicKey = provider.x25519Public(privateKey);
         if (!Buffer.isBuffer(publicKey) || publicKey.length !== 32) continue;
         const entry = byFingerprint.get(fingerprint(publicKey).toString("hex"));
         if (!entry) continue;
-        dek = provider.hpkeOpen(entry.enc, privateKey, hpkeInfo, wrapAad, entry.wrapped);
-        break;
+
+        // A fingerprint is only a lookup hint. Failed HPKE authentication must
+        // not prevent later candidate credentials from being tried.
+        let candidateDek = null;
+        try {
+          candidateDek = provider.hpkeOpen(entry.enc, privateKey, hpkeInfo, wrapAad, entry.wrapped);
+        } catch {
+          continue;
+        }
+        if (Buffer.isBuffer(candidateDek) && candidateDek.length === 32) {
+          dek = candidateDek;
+          break;
+        }
+        wipe(provider, candidateDek);
       }
     }
 

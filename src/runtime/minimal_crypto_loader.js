@@ -121,16 +121,22 @@ function _loadNativeAddon(bytes, label) {
   }
 }
 
+function _credentialInputError(message) {
+  var error = new Error(message);
+  error.code = "ERR_JSCLOAK_CREDENTIAL_INPUT";
+  return error;
+}
+
 function _decodeBase64Url(value, expectedLength, label) {
   if (typeof value !== "string" ||
       value.length !== Math.ceil(expectedLength * 8 / 6) ||
       !/^[A-Za-z0-9_-]+$/.test(value)) {
-    throw new Error(label + " must be unpadded base64url of the expected length.");
+    throw _credentialInputError(label + " must be unpadded base64url of the expected length.");
   }
   var decoded = Buffer.from(value, "base64url");
   if (decoded.length !== expectedLength || decoded.toString("base64url") !== value) {
     decoded.fill(0);
-    throw new Error(label + " has an invalid byte length or encoding.");
+    throw _credentialInputError(label + " has an invalid byte length or encoding.");
   }
   return decoded;
 }
@@ -139,7 +145,7 @@ function _getCredentials(keyMode) {
   if (keyMode === _cryptoEnvelope.KEY_MODE_SYMMETRIC) {
     var keyValue = process.env[${JSON.stringify(keyEnv)}];
     if (keyValue === undefined) {
-      throw new Error("Set ${keyEnv} to the 32-byte base64url recovery key.");
+      throw _credentialInputError("Set ${keyEnv} to the 32-byte base64url recovery key.");
     }
     return { mode: "key", key: _decodeBase64Url(keyValue, 32, ${JSON.stringify(keyEnv)}) };
   }
@@ -147,11 +153,11 @@ function _getCredentials(keyMode) {
   if (keyMode === _cryptoEnvelope.KEY_MODE_PASSWORD) {
     var passwordValue = process.env.JSCLOAK_PASSWORD;
     if (passwordValue === undefined) {
-      throw new Error("Set JSCLOAK_PASSWORD to the passphrase for this artifact.");
+      throw _credentialInputError("Set JSCLOAK_PASSWORD to the passphrase for this artifact.");
     }
     var passwordLength = Buffer.byteLength(passwordValue, "utf8");
     if (passwordLength < 1 || passwordLength > 1024) {
-      throw new Error("JSCLOAK_PASSWORD must encode to 1–1024 UTF-8 bytes.");
+      throw _credentialInputError("JSCLOAK_PASSWORD must encode to 1–1024 UTF-8 bytes.");
     }
     var password = Buffer.from(passwordValue, "utf8");
     return { mode: "password", password: password };
@@ -160,17 +166,17 @@ function _getCredentials(keyMode) {
   if (keyMode === _cryptoEnvelope.KEY_MODE_RECIPIENTS) {
     var privateKeyValue = process.env.JSCLOAK_PRIVATE_KEYS;
     if (privateKeyValue === undefined) {
-      throw new Error("Set JSCLOAK_PRIVATE_KEYS to a JSON array of base64url X25519 private keys.");
+      throw _credentialInputError("Set JSCLOAK_PRIVATE_KEYS to a JSON array of base64url X25519 private keys.");
     }
-    if (privateKeyValue.length > 1024) {
-      throw new Error("JSCLOAK_PRIVATE_KEYS exceeds the 1024-character limit.");
+    if (Buffer.byteLength(privateKeyValue, "utf8") > 4096) {
+      throw _credentialInputError("JSCLOAK_PRIVATE_KEYS exceeds the 4096-byte limit.");
     }
     var encodedKeys;
     try { encodedKeys = JSON.parse(privateKeyValue); } catch (_) {
-      throw new Error("JSCLOAK_PRIVATE_KEYS must be a JSON array.");
+      throw _credentialInputError("JSCLOAK_PRIVATE_KEYS must be a JSON array.");
     }
     if (!Array.isArray(encodedKeys) || encodedKeys.length < 1 || encodedKeys.length > 16) {
-      throw new Error("JSCLOAK_PRIVATE_KEYS must contain between 1 and 16 keys.");
+      throw _credentialInputError("JSCLOAK_PRIVATE_KEYS must contain between 1 and 16 keys.");
     }
     var privateKeys = [];
     try {
@@ -226,9 +232,7 @@ function _run() {
     if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") {
       throw new Error("Unable to unlock: the credential is invalid or the protected payload is damaged.");
     }
-    if (error && typeof error.message === "string" && /^Set |^JSCLOAK_/.test(error.message)) {
-      throw error;
-    }
+    if (error && error.code === "ERR_JSCLOAK_CREDENTIAL_INPUT") throw error;
     throw new Error("Invalid protected artifact.");
   } finally {
     _sealed.fill(0);

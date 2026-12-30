@@ -1,11 +1,11 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–7.3 implemented and locally verified on Arch Linux x86_64 / Node 26.14.0; Phase 7 passed Ubuntu/Windows Node 22/24 hosted CI; the expanded Phase 7.3 Ubuntu/Windows/macOS Node 22/24 qualification is pending
+**Status:** Phases 0–7.4 implemented and locally full-suite-qualified on Arch Linux x86_64 / Node 26.14.0; Ubuntu/Windows/macOS Node 22/24 hosted qualification pending
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
-**Last updated:** 2026-12-30
+**Last updated:** 2026-12-31
 
 > This document plans an optional encrypted-payload capability for JSCloak. It does not authorize or describe a general-purpose vault manager, commercial licensing service, or remote authorization system.
 
@@ -23,6 +23,11 @@
 - **Phase 6 verification:** the focused Phase 5/6 locked-loader suite passed 7/7. Full npm test passed **90/90, 0 failed, 0 skipped** on the Arch Linux x86_64 development machine with Node 26.14.0. Hosted run `52770916268` subsequently passed Ubuntu 24.04 and Windows 2022 on Node 22.x/24.x (4/4 required jobs).
 - **Phase 7 — Runtime integration complete.** Portable locked v2 payloads, freestanding WASM cryptographic helper, native/WASM/JavaScript runtime selection, password/recipient unlocking, and authentication-before-VM initialization are implemented. Hosted run `52778433186` passed the required Ubuntu 24.04 and Windows 2022 jobs on Node 22.x and 24.x (4/4); the optional macOS lane was intentionally skipped.
 - **Phase 7.2 — H1–H3 hardening complete locally.** The WASM provider now derives all operation lengths from normalized typed-array copies and validates each C pointer span against its specific active allocation. `secure_zero.h` uses platform/feature-aware selection, including an Apple and old-glibc volatile fallback. Native and WASM VM stack/try-stack allocators now check overflow and allocation failure, preserve prior allocations on failed growth, bound argument counts, and propagate failures rather than dereferencing null pointers. The three regression tests in `tests/crypto/phase7-hardening.test.cjs` pass; the Phase 7.2 full local suite passed 100/100 on Arch Linux x86_64 / Node 26.14.0. Cross-platform test-harness fixes are incorporated in Phase 7.3.
+
+## Execution record — 2026-12-31
+
+- **Phase 7.4 — Remaining intermediate audit findings implemented locally.** Recipient iteration, portable WASM helper caching/atomic publication, typed credential errors, JSON/ESM lowering, portable cloak marker/replacement safety/fallback warning, BigInt bootstrap failure handling, native `Uint8Array` support, crypto-provider linker flags and custom WASM linker discovery, and credential-size/diagnostic cleanup are covered by regression tests. M1 (HACL stack temporaries and WASM shadow stack) remains explicitly unproven and open; no unsafe broad stack wipe was added.
+- **Phase 7.4 verification:** focused intermediate suite passed **11/11**; targeted native BigInt bootstrap-failure regression passed **1/1**; full `npm test` passed **112/112, 0 failed, 0 skipped, 0 TODO** on Arch Linux x86_64 / Node 26.14.0. The native crypto addon exports only `napi_register_module_v1` and `node_api_module_get_api_version_v1`. The six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 hosted qualification is pending.
 - **Remaining implementation boundary:** Interactive TTY credential handling, bounded retries, and remember/forget OS credential storage (Phase 8) remain outstanding.
 
 ## 1. Executive summary
@@ -854,6 +859,34 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - [ ] Updated six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 CI passes on this Phase 7.3 revision.
 - [ ] Provider-internal HACL stack-temporary zeroization remains unproven and requires a separate upstream source audit or a reviewed vendor patch.
 - [ ] Full upstream HACL/Monocypher suites and every HPKE mode/sequence are not covered by the JSCloak-specific vectors.
+
+---
+
+### Phase 7.4 — Remaining intermediate audit findings
+
+**Execution status: Implemented locally; full-suite and six-job hosted CI qualification pending.**
+
+**Resolved in this pass**
+- [x] **M2 — Multi-recipient iteration:** validate and own every candidate private key before attempting HPKE; invalid types/lengths now raise a `TypeError`; a fingerprint match whose HPKE authentication fails no longer prevents later candidate keys from being tried. A deliberately colliding fingerprint test proves the later valid key succeeds.
+- [x] **M3 — Portable crypto-helper build lifecycle:** portable locked builds reuse a non-empty cached helper. A cold build is produced in a unique same-directory temporary directory and atomically published, avoiding repeated toolchain requirements and partial shared-output writes during concurrent first builds.
+- [x] **M4 — Credential error classification:** native and portable loaders use `ERR_JSCLOAK_CREDENTIAL_INPUT` rather than matching error-message prefixes. Malformed custom `--key-env` data and `JSCLOAK_PRIVATE_KEYS` JSON/base64url inputs retain actionable diagnostics instead of being reported as a damaged artifact.
+- [x] **M6 — JSON module semantics:** source is validated as JSON at build time and embedded as `JSON.parse(<literal>)`; this preserves an own `__proto__` data property rather than invoking object-literal prototype semantics. A leading BOM is stripped to match Node's CommonJS JSON loader.
+- [x] **M7 — ESM extension normalization:** `.mjs` and `.mts` transpilation uses `.js` and `.ts` synthetic filenames, respectively, so TypeScript honors the requested CommonJS output. End-to-end locked `.mjs` imports are tested.
+- [x] **L1/L2 — Portable loader generation:** portable locked artifacts use the canonical `/* Protected by JSCloak */` marker, and all embedded-source/base64 substitutions use callback replacers to prevent `$` replacement-pattern expansion.
+- [x] **Portable locked fallback notice:** when the JavaScript VM tier is actually selected, the loader emits the documented stderr warning unless `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` is set.
+- [x] **L3 — VM exception edges:** native BigInt-constant deserialization now aborts bootstrap, clears the pending Node-API exception, and uses the established generic initialization failure. The WASM wrapper's existing `_err` bounds guard is regression-tested and never throws `_vals[-1]`.
+- [x] **L4 — Native/WASM input parity:** native Node-API accepts `Buffer` and genuine `Uint8Array` inputs, matching WASM, while rejecting other typed-array element types.
+- [x] **L5 — Crypto linker selection:** Linux crypto addons use section GC and symbol stripping; Windows uses section GC and excludes incidental exports; the selected `WASM_LD` executable is made discoverable to Clang through the compiler environment.
+- [x] **L6 — Credential bounds/diagnostic wording:** `JSCLOAK_PRIVATE_KEYS` is capped at 4,096 UTF-8 bytes (allowing bounded pretty-printed lists of 16 keys), and async-generator diagnostics refer to the selected VM profile rather than incorrectly naming native-only mode.
+
+**Focused verification**
+- `node --test tests/crypto/phase8-intermediate.test.cjs` — 11 passed, 0 failed, 0 skipped; includes cold-cache WASM build/publication, recipient iteration, native/portable credential errors, oversized-but-bounded 16-key JSON, fallback warning/suppression, JSON `__proto__`, BOM, `.mjs`/`.mts`, native `Uint8Array`, and linker-flag checks.
+- `node --test --test-name-pattern='guards re-entrant _addon.exports init' tests/test_jscloak.mjs` — 1 passed, including synthetic BigInt constant-deserialization failure.
+- Full `npm test` — **112 passed, 0 failed, 0 skipped, 0 TODO** on Arch Linux x86_64 / Node 26.14.0. The updated Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 matrix remains the hosted qualification gate.
+
+**Still open / not claimed resolved**
+- [ ] **M1 — HACL provider stack temporaries:** intermediate HPKE/HMAC/HKDF secrets and the WASM shadow stack are not proven wiped. No broad stack-memory sweep was introduced because it could erase live frames, compiler temporaries, return state, or unrelated data. This needs a bounded provider-level audit and reviewed vendor changes.
+- [ ] Complete upstream HACL/Monocypher test suites, all HPKE modes/sequence progression, and Phase 8 interactive credential UX remain separate work.
 
 ---
 

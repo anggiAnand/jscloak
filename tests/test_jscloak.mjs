@@ -18,6 +18,7 @@ import "./crypto/phase5-loader.test.cjs";
 import "./crypto/phase6-eligibility.test.cjs";
 import "./crypto/phase7-runtime-integration.test.cjs";
 import "./crypto/phase7-hardening.test.cjs";
+import "./crypto/phase8-intermediate.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1289,6 +1290,23 @@ test("[AUDIT-11] guards re-entrant _addon.exports init, verifies proof on READY,
     const reJson = JSON.parse(reOut.stdout);
     assert.equal(reJson.reentryErr, "E0:E0");
     assert.equal(reJson.ans, 47);
+
+    // 1b. A BigInt construction exception during constant deserialization must
+    // abort vm_bootstrap and be converted to the established generic E0 failure.
+    const bigintFailureOut = runNode([
+      "-e",
+      `
+      const m = { exports: {} };
+      process.dlopen(m, ${JSON.stringify(nodeFile)});
+      globalThis.BigInt = function() { throw new RangeError("synthetic BigInt decode failure"); };
+      let failure = null;
+      try { m.exports({ console }, Buffer.from(${JSON.stringify(proof.toString("hex"))}, "hex")); }
+      catch (e) { failure = { code: e.code, message: e.message }; }
+      console.log(JSON.stringify(failure));
+      `,
+    ]);
+    assert.equal(bigintFailureOut.status, 0, bigintFailureOut.stderr);
+    assert.deepEqual(JSON.parse(bigintFailureOut.stdout), { code: "E0", message: "E0" });
 
     // 2. Subsequent call on READY rejects wrong/missing proof, accepts matching proof
     const readyOut = runNode([
