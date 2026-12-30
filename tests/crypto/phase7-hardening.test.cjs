@@ -119,15 +119,21 @@ test("[PHASE-7.2 H2] secure-zero platform selection compiles and wipes under App
       "explicit_bzero on glibc must be gated to glibc 2.25 or newer");
 
     compileAndRun("apple-fallback", ["-D__APPLE__"]);
-    compileAndRun("old-glibc-fallback", ["-include", oldGlibcPrelude]);
+    // features.h is a glibc header and is not present in the macOS or MinGW
+    // toolchains. Windows exercises its SecureZeroMemory branch; the Linux
+    // runner performs the old-glibc feature-path simulation.
+    if (process.platform === "linux") {
+      compileAndRun("old-glibc-fallback", ["-include", oldGlibcPrelude]);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("[PHASE-7.2 H3] native and WASM VM allocator templates guard growth, OOM, and argument counts", () => {
-  const native = fs.readFileSync(path.join(ROOT, "src", "runtime", "vm_core_tpl.js"), "utf8");
-  const wasm = fs.readFileSync(path.join(ROOT, "src", "runtime", "vm_wasm_tpl.js"), "utf8");
+  // Git may check out CRLF on Windows; normalize before extracting C snippets.
+  const native = fs.readFileSync(path.join(ROOT, "src", "runtime", "vm_core_tpl.js"), "utf8").replace(/\r\n/g, "\n");
+  const wasm = fs.readFileSync(path.join(ROOT, "src", "runtime", "vm_wasm_tpl.js"), "utf8").replace(/\r\n/g, "\n");
 
   assert.match(native, /jsc_next_capacity\(uint32_t current, uint32_t used, uint32_t need/);
   assert.match(native, /need > UINT32_MAX - used/);

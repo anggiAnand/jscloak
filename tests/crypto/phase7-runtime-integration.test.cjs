@@ -10,7 +10,11 @@ const test = require("node:test");
 const { protectProject } = require("../../jscloak");
 const { loadNativeProvider } = require("../../src/crypto/native_provider");
 const { buildCryptoProvider, OUTPUT: NATIVE_PROVIDER_PATH } = require("../../scripts/build-crypto-provider");
-const { createWasmProvider } = require("../../src/crypto/wasm_provider");
+const {
+  createWasmProvider,
+  MAX_ARENA_OPERATION_BYTES,
+  estimateOperationArenaBytes,
+} = require("../../src/crypto/wasm_provider");
 const {
   PORTABLE_LOCKED_PAYLOAD_MAGIC,
   serializePortableLockedPayload,
@@ -120,6 +124,19 @@ test("[PHASE-7] WASM crypto matches native RFC/reference outputs for AEAD, HPKE,
   assert.deepEqual(wasmProvider.hpkeOpen(
     wasmHpke.enc, skR, info, hpkeAad, wasmHpke.ciphertext
   ), hpkePlain);
+  const badHpkeAad = Buffer.from(hpkeAad);
+  badHpkeAad[0] ^= 1;
+  assert.throws(() => nativeProvider.hpkeOpen(
+    nativeHpke.enc, skR, info, badHpkeAad, nativeHpke.ciphertext
+  ), /Authentication failed/);
+  assert.throws(() => wasmProvider.hpkeOpen(
+    wasmHpke.enc, skR, info, badHpkeAad, wasmHpke.ciphertext
+  ), /Authentication failed/);
+  const badEnc = Buffer.from(wasmHpke.enc);
+  badEnc[0] ^= 1;
+  assert.throws(() => wasmProvider.hpkeOpen(
+    badEnc, skR, info, hpkeAad, wasmHpke.ciphertext
+  ), /Authentication failed/);
 
   const password = Buffer.alloc(32, 1);
   const salt = Buffer.alloc(16, 2);
@@ -127,6 +144,30 @@ test("[PHASE-7] WASM crypto matches native RFC/reference outputs for AEAD, HPKE,
     wasmProvider.argon2id(password, salt, 32, 3, 4),
     nativeProvider.argon2id(password, salt, 32, 3, 4)
   );
+  const memoryBeforeInvalidParams = wasmProvider.inspect().memoryBytes;
+  for (const args of [
+    [32.5, 3, 4],
+    ["32", 3, 4],
+    [32, 0, 4],
+    [32, 3, 17],
+    [31, 3, 4],
+    [256 * 1024 + 1, 3, 4],
+  ]) {
+    assert.throws(() => wasmProvider.argon2id(password, salt, ...args),
+      /integer|limits/, "WASM Argon2 adapter must reject invalid parameters before invoking C");
+    assert.throws(() => nativeProvider.argon2id(password, salt, ...args),
+      /integer|limits/, "native and WASM providers must apply the same Argon2 parameter policy");
+  }
+  assert.equal(wasmProvider.inspect().memoryBytes, memoryBeforeInvalidParams,
+    "invalid Argon2 parameters must be rejected before growing or allocating WASM memory");
+  assert.equal(wasmProvider.inspect().maximumOperationArenaBytes, MAX_ARENA_OPERATION_BYTES);
+  const boundedArgonRequest = estimateOperationArenaBytes([32, 16], [32], 256 * 1024 * 1024);
+  assert.ok(boundedArgonRequest < MAX_ARENA_OPERATION_BYTES,
+    "max-policy Argon2 workspace plus provider buffers must fit the operation budget");
+  assert.throws(() => estimateOperationArenaBytes(
+    [255 * 1024 * 1024], [255 * 1024 * 1024], 0
+  ), /total memory budget/,
+  "input and output allocations that exceed the total memory budget must be rejected before touching WASM memory");
 
   const privateKey = Buffer.alloc(32, 5);
   assert.deepEqual(
