@@ -21,6 +21,41 @@ const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024;
 const MAX_HEADER_BYTES = 0xffff;
 const MAX_RECIPIENTS = 16;
 const RECIPIENT_FINGERPRINT_BYTES = 16;
+
+const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
+const TYPED_ARRAY_GETTERS = Object.freeze({
+  tag: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, Symbol.toStringTag).get,
+  buffer: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "buffer").get,
+  byteOffset: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteOffset").get,
+  byteLength: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength").get,
+});
+
+function toEnvelopeBuffer(input) {
+  let tag;
+  let backing;
+  let byteOffset;
+  let byteLength;
+  try {
+    tag = TYPED_ARRAY_GETTERS.tag.call(input);
+    backing = TYPED_ARRAY_GETTERS.buffer.call(input);
+    byteOffset = TYPED_ARRAY_GETTERS.byteOffset.call(input);
+    byteLength = TYPED_ARRAY_GETTERS.byteLength.call(input);
+  } catch {
+    throw new TypeError("Envelope input must be a genuine Uint8Array or Buffer view.");
+  }
+  if (tag !== "Uint8Array") {
+    throw new TypeError("Envelope input must be a Buffer or Uint8Array.");
+  }
+  try {
+    // Re-wrap using intrinsic dimensions so instance getters cannot spoof the
+    // parser's length. Preserve the previous copy semantics for Uint8Array
+    // inputs while keeping Buffer parsing zero-copy.
+    const view = Buffer.from(backing, byteOffset, byteLength);
+    return Buffer.isBuffer(input) ? view : Buffer.from(view);
+  } catch {
+    throw new TypeError("Envelope input is detached or is not a valid byte view.");
+  }
+}
 const HPKE_ENCAPSULATED_KEY_BYTES = 32;
 const WRAPPED_DEK_BYTES = SYMMETRIC_KEY_BYTES + AEAD_TAG_BYTES;
 const RECIPIENT_ENTRY_BYTES =
@@ -197,16 +232,13 @@ function readSafeLength(buffer, offset, name) {
 }
 
 function parseEnvelope(input) {
-  if (!Buffer.isBuffer(input) && !(input instanceof Uint8Array))
-    throw new TypeError("Envelope input must be a Buffer or Uint8Array.");
+  const buffer = toEnvelopeBuffer(input);
+  const actualLength = buffer.length;
   const maximumLength = MAX_PAYLOAD_BYTES + MAX_HEADER_BYTES + AEAD_TAG_BYTES;
-  // Check the byte length before copying a non-Buffer view. Never allocate a
-  // parser-owned copy based on an unchecked attacker-controlled input size.
-  if (input.byteLength < FIXED_HEADER_BYTES + AEAD_TAG_BYTES)
+  if (actualLength < FIXED_HEADER_BYTES + AEAD_TAG_BYTES)
     throw new EnvelopeFormatError("Envelope is truncated.");
-  if (input.byteLength > maximumLength)
+  if (actualLength > maximumLength)
     throw new EnvelopeFormatError("Envelope exceeds the maximum accepted size.");
-  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
   if (!buffer.subarray(0, 8).equals(MAGIC))
     throw new EnvelopeFormatError("Envelope magic is invalid.");
 

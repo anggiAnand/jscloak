@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–6 implemented and locally verified; Phase 5 native Minimal Cryptographic Loader passed Ubuntu/Windows Node 22/24 hosted CI; separate opt-in macOS 26 Phase 5 qualification is queued
+**Status:** Phases 0–7.2 implemented and locally verified on Arch Linux x86_64 / Node 26.14.0; Phase 7 passed its Ubuntu/Windows Node 22/24 hosted matrix; Phase 7.2 hosted qualification remains pending
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -16,12 +16,14 @@
 - **Phase 2 — Provider evidence recorded; implementation risk accepted.** The HACL/Monocypher candidate passed the recorded native/WASM vector spike. HACL's HPKE API is experimental; this risk is accepted and isolated behind an adapter rather than used to gate Phase 4. Cross-platform qualification remains follow-up work. See [CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md](CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md).
 - **Phase 3 — Complete.** The v1 envelope, canonical serializer/parser, authenticated context, format specification, golden header, and malformed-input tests are implemented. See [CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md).
 - **Phase 4 — Complete as a cryptographic foundation.** Native Node-API C adapter, payload AEAD, symmetric/password/recipient key envelopes, generated recovery-key API, provider pinning, and all-mode round-trip/vector tests are implemented. The native addon exports only the two Node-API registration symbols.
-- **Phase 5 — Implemented locally; hosted CI pending.** Dedicated minimal loader, locked payload framing, explicit packager selector, CLI modes for key/password/recipients, authenticated native VM handoff, and static/runtime tests are implemented. The old proof-only behavior is explicitly isolated behind `--legacy-key-proof`.
+- **Phase 5 — Implemented and hosted-qualified.** Dedicated minimal loader, locked payload framing, explicit packager selector, CLI modes for key/password/recipients, authenticated native VM handoff, and static/runtime tests are implemented. The old proof-only behavior is explicitly isolated behind `--legacy-key-proof`; hosted Ubuntu/Windows Node 22/24 qualification passed as recorded below.
 - **Verification:** `npm test` passed **86/86** on the Arch Linux x86_64 development machine with Node 26.14.0 after Phase 5 integration. The focused Phase 5 loader suite passed **3/3**; legacy Phase 5/6 conformance checks passed after migration to the explicit legacy flag. A dedicated Ubuntu/Windows Node 22/24 GitHub Actions run remains pending; macOS is deliberately excluded from that run.
 - **Phase 5 — Hosted CI qualified.** The final Phase 5 commit fe30afc passed the full Ubuntu 24.04 / Node 22 and 24 suites (86/86 each), and Windows 2022 / Node 22 and 24 (84 passed, 2 Linux-only anti-debug tests skipped on each). The Windows provider build initially exposed an omitted HACL Karamel header closure and then unused SHA-1/BLAKE2 HMAC/HKDF references. Both were corrected by explicitly vendoring four required headers and compiling the unchanged pinned SHA-256-only HMAC/HKDF source bodies. CI run 52765600955 passed 4/4. An opt-in macOS 26 / Node 22/24 CI lane was added separately. Its first run exposed that Homebrew distributes LLD separately from LLVM 20; the workflow now installs lld@20 explicitly. The corrected Phase 5 qualification run 52770420751 is queued on commit 3bf3a3f, whose changes since the Phase 5 source commit are workflow-only.
 - **Phase 6 — Strict locked-build compiler integration implemented.** Locked builds now request strict whole-module compilation directly from the VM compiler. The compiler records unsupported AST constructs and source locations, returns structured per-module eligibility results, and never enters the partial JavaScript rewrite path in strict mode. The packager gate verifies every bundled module has a valid VM entry recorded in the VM image and rejects residual executable source before native compilation or artifact emission. Imported JavaScript and JSON modules are covered. Locked --selective, --vm-only, --skip-vm, @cloak-ast, async generators, and prechecks are rejected; ordinary non-locked selective mode is unchanged. New tests cover fully eligible multi-module projects and ineligible entry/imported modules.
-- **Phase 6 verification:** the focused Phase 5/6 locked-loader suite passed 7/7. Full npm test passed **90/90, 0 failed, 0 skipped** on the Arch Linux x86_64 development machine with Node 26.14.0. The suite includes existing non-locked selective mode, multi-module, JSON, compiler, native, WASM, and VM conformance regressions. Hosted Ubuntu/Windows Phase 6 CI remains the next qualification step.
-- **Remaining implementation boundary:** Portable WASM/Node runtime tiers and broader platform qualification (Phase 7), and interactive TTY/remember-forget credential UX (Phase 8) remain outstanding.
+- **Phase 6 verification:** the focused Phase 5/6 locked-loader suite passed 7/7. Full npm test passed **90/90, 0 failed, 0 skipped** on the Arch Linux x86_64 development machine with Node 26.14.0. Hosted run `52770916268` subsequently passed Ubuntu 24.04 and Windows 2022 on Node 22.x/24.x (4/4 required jobs).
+- **Phase 7 — Runtime integration complete.** Portable locked v2 payloads, freestanding WASM cryptographic helper, native/WASM/JavaScript runtime selection, password/recipient unlocking, and authentication-before-VM initialization are implemented. Hosted run `52778433186` passed the required Ubuntu 24.04 and Windows 2022 jobs on Node 22.x and 24.x (4/4); the optional macOS lane was intentionally skipped.
+- **Phase 7.2 — H1–H3 hardening complete locally.** The WASM provider now derives all operation lengths from normalized typed-array copies and validates each C pointer span against its specific active allocation. `secure_zero.h` uses platform/feature-aware selection, including an Apple and old-glibc volatile fallback. Native and WASM VM stack/try-stack allocators now check overflow and allocation failure, preserve prior allocations on failed growth, bound argument counts, and propagate failures rather than dereferencing null pointers. The three regression tests in `tests/crypto/phase7-hardening.test.cjs` pass; the full suite passes 100/100 with no skips or TODOs on Arch Linux x86_64 / Node 26.14.0. Phase 7.2 hosted Node 22/24 qualification remains pending.
+- **Remaining implementation boundary:** Interactive TTY credential handling, bounded retries, and remember/forget OS credential storage (Phase 8) remain outstanding.
 
 ## 1. Executive summary
 
@@ -766,7 +768,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 7 — Runtime integration
 
-**Execution status: Implemented locally; full suite and focused Phase 7 suite passed. Hosted Ubuntu/Windows Node 22/24 qualification pending.**
+**Execution status: Complete.** Local Phase 7 integration and the full suite pass. Hosted run `52778433186` passed Ubuntu 24.04 and Windows 2022 on Node 22.x/24.x (4/4 required jobs; optional macOS skipped). Phase 7.2 adds the separate H1–H3 hardening pass; its hosted qualification is tracked below.
 
 **Completed tasks**
 - [x] Added platform-aware `jsc_secure_zero()` for native provider temporary buffers: `SecureZeroMemory` on Windows, `explicit_bzero` on supported libc/SDK families, `memset_s` where available, and a volatile-store fallback.
@@ -791,10 +793,10 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - Cross-provider crypto vectors and all-tier execution fixtures.
 
 **Focused verification**
-- `npm test` — 97 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0.
+- `npm test` — 100 passed, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0 after Phase 7.2 hardening.
 - `node --test tests/crypto/phase7-runtime-integration.test.cjs` — 7 passed, 0 failed, 0 skipped on Arch Linux x86_64 / Node 26.14.0, including the final WASM-only selection and single-execution exception assertions.
 - End-to-end local runs completed through native, WASM, and JavaScript VM tiers; password and HPKE recipient unlock passed; `--no-wasm` still unlocked and executed through JS; wrong-key failure did not enter fallback.
-- Hosted Ubuntu/Windows Node 22.x/24.x qualification is pending.
+- Hosted Ubuntu/Windows Node 22.x/24.x Phase 7 qualification passed in run `52778433186` (4/4 required jobs).
 
 **Important boundaries**
 - The crypto-only WASM helper is visible in the portable launcher because it must run before decryption. It contains no embedded user key; it is not an isolation boundary.
@@ -803,10 +805,33 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 **Exit criteria**
 - [x] Native, WASM, and JS tiers decrypt and execute the same portable artifact on the current local host.
-- [ ] Node 22.x and Node 24.x hosted Ubuntu/Windows matrix passes for Phase 7.
+- [x] Node 22.x and Node 24.x hosted Ubuntu/Windows matrix passes for Phase 7 (run `52778433186`, 4/4 required jobs).
 - [x] Authentication failures never enter runtime tier selection.
 - [x] The native profile has no packaged WASM VM or JavaScript VM fallback.
 - [x] WASM crypto helper has zero imports and a 512 MiB allocator ceiling; no browser support is implied.
+
+### Phase 7.2 — Memory-safety and allocation hardening
+
+**Execution status: Complete locally; hosted Node 22/24 qualification pending.**
+
+**Resolved findings**
+- [x] **H1 — WASM input-length and pointer-span validation.** Normalize Buffer/Uint8Array inputs using intrinsic TypedArray accessors; calculate all output and C-operation lengths from the normalized copies; reject C pointers or lengths that do not fit their specific active arena allocation; parse envelope lengths from a canonical Buffer view.
+- [x] **H2 — secure-zero portability.** Request Annex K declarations before `<string.h>`, gate `explicit_bzero` on supported platform/libc features (including glibc 2.25+), and use a compiler-resistant volatile fallback on Apple and older glibc.
+- [x] **H3 — Native and WASM VM allocation safety.** Check capacity arithmetic and allocation results, preserve original pointers on failed `realloc`, bound external argument counts, and propagate OOM/memory-growth failures through VM error returns.
+- [x] Added a focused regression suite that records the expected safe behavior for all three findings and exercises spoofed typed-array lengths, per-allocation C range rejection, optimized secure-zero compilation under Apple/old-glibc feature sets, forced native `realloc` failure, bounded WASM memory-growth failure, and normal native/WASM VM execution.
+- [x] Fixed the generated application-WASM C include list to provide `<stddef.h>` for the allocator's `size_t` use; updated the existing AUDIT-02 test injection anchor for the checked native module initializer.
+
+**Focused verification**
+- `node --test tests/crypto/phase7-hardening.test.cjs` — 3 passed, 0 failed.
+- `node --test tests/crypto/phase7-runtime-integration.test.cjs` — 7 passed, 0 failed.
+- `npm test` — 100 passed, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0.
+- Native/WASM backend parity, Phase 5/6 locked-loader checks, and the existing security audit tests pass in the full suite.
+
+**Qualification boundary**
+- [ ] Run the updated source through the required Ubuntu 24.04 and Windows 2022 Node 22.x/24.x hosted matrix. The earlier Phase 7 run `52778433186` qualifies commit `8d31763`, not these Phase 7.2 changes.
+- macOS compile/runtime qualification remains separate; the new H2 regression simulates the Apple preprocessor feature path on the current Linux toolchain but is not a native macOS SDK build.
+
+---
 
 ### Phase 8 — Credential UX, remember/forget, and cleanup
 

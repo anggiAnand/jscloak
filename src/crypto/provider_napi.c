@@ -1,4 +1,6 @@
 #define NAPI_VERSION 8
+#include "secure_zero.h"
+
 #include <node_api.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -10,7 +12,6 @@
 #include "Hacl_AEAD_Chacha20Poly1305.h"
 #include "Hacl_Curve25519_51.h"
 #include "monocypher.h"
-#include "secure_zero.h"
 
 #define MAX_DATA_BYTES (256u * 1024u * 1024u)
 #define MAX_AAD_BYTES (1024u * 1024u)

@@ -451,9 +451,8 @@ static int h_JMP_COND(VMExecCtx *ctx) {
 }
 static int h_PUSH_TRY(VMExecCtx *ctx) {
   int32_t rel = read_i32(ctx->code + ctx->ip); ctx->ip += 4;
-  if (ctx->try_sp >= ctx->try_cap) {
-    ctx->try_cap *= 2u;
-    ctx->try_stk = (TryEntry *)realloc(ctx->try_stk, ctx->try_cap * sizeof(TryEntry));
+  if (jsc_reserve_try_stack(&ctx->try_stk, &ctx->try_cap, ctx->try_sp, 1u) != 0) {
+    return jsc_handle_fail(ctx);
   }
   ctx->try_stk[ctx->try_sp].catch_ip = (uint32_t)((int32_t)ctx->ip + rel);
   ctx->try_stk[ctx->try_sp].saved_sp = ctx->sp;
@@ -710,6 +709,7 @@ static napi_value vm_exec(
     free(stk);
     free(try_stk);
     env_frame_release(vm, frame, !vm->tearing_down);
+    napi_throw_error(env, NULL, "E0");
     return NULL;
   }
 
@@ -829,15 +829,11 @@ static napi_value vm_exec(
     free(stk);
     free(try_stk);
     env_frame_release(vm, frame, !vm->tearing_down);
+    napi_throw_error(env, NULL, "E0");
     return NULL;
   }
 
-  #define ENSURE_STK(need) do { \\
-    if (sp + (need) > stk_cap) { \\
-      stk_cap = (sp + (need)) * 2; \\
-      stk = (napi_value *)realloc(stk, stk_cap * sizeof(napi_value)); \\
-    } \\
-  } while (0)
+  #define ENSURE_STK(need) do { if (jsc_reserve_napi_stack(&stk, &stk_cap, sp, (uint32_t)(need)) != 0) { napi_throw_error(env, NULL, "E0"); ret_val = NULL; goto done; } } while (0)
 
   #define CHECK_OR_UNWIND(cond_expr) do { \\
     if (!(cond_expr)) { \\
@@ -1257,9 +1253,10 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_PUSH_TRY: {
         int32_t rel = read_i32(code + ip); ip += 4;
-        if (try_sp >= try_cap) {
-          try_cap *= 2;
-          try_stk = (TryEntry *)realloc(try_stk, try_cap * sizeof(TryEntry));
+        if (jsc_reserve_try_stack(&try_stk, &try_cap, try_sp, 1u) != 0) {
+          napi_throw_error(env, NULL, "E0");
+          ret_val = NULL;
+          goto done;
         }
         try_stk[try_sp].catch_ip = (uint32_t)((int32_t)ip + rel);
         try_stk[try_sp].saved_sp = sp;
@@ -1917,14 +1914,50 @@ static napi_value call_helper(VMState *vm, uint32_t idx, size_t argc, const napi
   return res;
 }
 
-static int jsc_ensure_stk(VMExecCtx *ctx, uint32_t need) {
-  if (ctx->sp + need <= ctx->stk_cap) return 0;
-  uint32_t ncap = (ctx->sp + need) * 2u;
-  napi_value *nb = (napi_value *)realloc(ctx->stk, ncap * sizeof(napi_value));
-  if (!nb) return -1;
-  ctx->stk = nb;
-  ctx->stk_cap = ncap;
+static int jsc_next_capacity(uint32_t current, uint32_t used, uint32_t need,
+                             size_t element_size, uint32_t *next) {
+  if (!next || need > UINT32_MAX - used || element_size == 0u) return -1;
+  uint32_t required = used + need;
+  if (required <= current) { *next = current; return 0; }
+  uint32_t capacity = current ? current : 16u;
+  while (capacity < required) {
+    if (capacity > UINT32_MAX / 2u) { capacity = required; break; }
+    capacity *= 2u;
+  }
+  if ((size_t)capacity > SIZE_MAX / element_size) return -1;
+  *next = capacity;
   return 0;
+}
+
+static int jsc_reserve_napi_stack(napi_value **stack, uint32_t *capacity,
+                                  uint32_t used, uint32_t need) {
+  uint32_t next = 0u;
+  if (!stack || !capacity || jsc_next_capacity(*capacity, used, need,
+      sizeof(napi_value), &next) != 0) return -1;
+  if (next == *capacity) return 0;
+  napi_value *replacement = (napi_value *)realloc(*stack, (size_t)next * sizeof(napi_value));
+  if (!replacement) return -1;
+  *stack = replacement;
+  *capacity = next;
+  return 0;
+}
+
+static int jsc_reserve_try_stack(TryEntry **stack, uint32_t *capacity,
+                                 uint32_t used, uint32_t need) {
+  uint32_t next = 0u;
+  if (!stack || !capacity || jsc_next_capacity(*capacity, used, need,
+      sizeof(TryEntry), &next) != 0) return -1;
+  if (next == *capacity) return 0;
+  TryEntry *replacement = (TryEntry *)realloc(*stack, (size_t)next * sizeof(TryEntry));
+  if (!replacement) return -1;
+  *stack = replacement;
+  *capacity = next;
+  return 0;
+}
+
+static int jsc_ensure_stk(VMExecCtx *ctx, uint32_t need) {
+  if (!ctx) return -1;
+  return jsc_reserve_napi_stack(&ctx->stk, &ctx->stk_cap, ctx->sp, need);
 }
 
 static int jsc_handle_fail(VMExecCtx *ctx) {
@@ -1944,6 +1977,7 @@ static int jsc_handle_fail(VMExecCtx *ctx) {
       ctx->try_sp--;
       ctx->sp = ctx->try_stk[ctx->try_sp].saved_sp;
       if (jsc_ensure_stk(ctx, 1u) != 0) {
+        napi_throw(env, _ex);
         ctx->ret_val = NULL;
         return 2;
       }
@@ -1952,6 +1986,8 @@ static int jsc_handle_fail(VMExecCtx *ctx) {
       return 0;
     }
     napi_throw(env, _ex);
+  } else {
+    napi_throw_error(env, NULL, "E0");
   }
   ctx->ret_val = NULL;
   return 2;
@@ -2115,15 +2151,32 @@ static napi_value vm_exec_guarded(
 
 static napi_value vm_closure_cb(napi_env env, napi_callback_info info) {
   size_t argc = 0;
-  napi_get_cb_info(env, info, &argc, NULL, NULL, NULL);
-  napi_value *argv = argc > 0 ? (napi_value *)malloc(argc * sizeof(napi_value)) : NULL;
+  if (napi_get_cb_info(env, info, &argc, NULL, NULL, NULL) != napi_ok) return NULL;
+  if (argc > 65536u || argc > SIZE_MAX / sizeof(napi_value)) {
+    napi_throw_range_error(env, NULL, "Too many VM closure arguments");
+    return NULL;
+  }
+  napi_value *argv = argc > 0u ? (napi_value *)malloc(argc * sizeof(napi_value)) : NULL;
+  if (argc > 0u && !argv) {
+    napi_throw_error(env, NULL, "E0");
+    return NULL;
+  }
   napi_value this_arg, new_target;
   void *data = NULL;
-  napi_get_cb_info(env, info, &argc, argv, &this_arg, &data);
-  napi_get_new_target(env, info, &new_target);
+  if (napi_get_cb_info(env, info, &argc, argv, &this_arg, &data) != napi_ok) {
+    free(argv);
+    return NULL;
+  }
+  if (napi_get_new_target(env, info, &new_target) != napi_ok) {
+    free(argv);
+    return NULL;
+  }
 
   ClosureCtx *cctx = (ClosureCtx *)data;
-  if (!cctx || cctx->disposed || !cctx->vm || cctx->vm->tearing_down) return NULL;
+  if (!cctx || cctx->disposed || !cctx->vm || cctx->vm->tearing_down) {
+    free(argv);
+    return NULL;
+  }
   VMState *vm = cctx->vm;
   napi_value sentinel = NULL, this_slot = NULL;
   bool is_sent = false;
@@ -2171,21 +2224,37 @@ static napi_value vm_entry_call(napi_env env, napi_callback_info info) {
   napi_value this_val = argc >= 2 ? args[1] : NULL;
   napi_value ctx_val = argc >= 4 ? args[3] : NULL;
 
-  size_t call_argc = 0;
+  size_t call_argc = 0u;
   napi_value *call_argv = NULL;
   if (argc >= 3) {
     napi_valuetype t = napi_undefined;
-    napi_typeof(env, args[2], &t);
+    if (napi_typeof(env, args[2], &t) != napi_ok) return NULL;
     if (t == napi_object) {
       napi_value len_val;
-      if (napi_get_named_property(env, args[2], "length", &len_val) == napi_ok) {
-        uint32_t len = 0;
-        napi_get_value_uint32(env, len_val, &len);
-        call_argc = len;
-        if (len > 0) {
-          call_argv = (napi_value *)malloc(len * sizeof(napi_value));
-          for (uint32_t i = 0; i < len; i++) {
-            napi_get_element(env, args[2], i, &call_argv[i]);
+      if (napi_get_named_property(env, args[2], "length", &len_val) != napi_ok) return NULL;
+      double length_number = 0.0;
+      if (napi_get_value_double(env, len_val, &length_number) != napi_ok ||
+          !(length_number >= 0.0 && length_number <= 65536.0) ||
+          length_number != (double)(uint32_t)length_number) {
+        napi_throw_range_error(env, NULL, "VM entry argument length is outside policy");
+        return NULL;
+      }
+      uint32_t len = (uint32_t)length_number;
+      call_argc = (size_t)len;
+      if (len > 0u) {
+        if ((size_t)len > SIZE_MAX / sizeof(napi_value)) {
+          napi_throw_range_error(env, NULL, "VM entry argument allocation overflow");
+          return NULL;
+        }
+        call_argv = (napi_value *)malloc((size_t)len * sizeof(napi_value));
+        if (!call_argv) {
+          napi_throw_error(env, NULL, "E0");
+          return NULL;
+        }
+        for (uint32_t i = 0u; i < len; i++) {
+          if (napi_get_element(env, args[2], i, &call_argv[i]) != napi_ok) {
+            free(call_argv);
+            return NULL;
           }
         }
       }
@@ -2353,13 +2422,24 @@ static napi_value vm_init_call(napi_env env, napi_callback_info info) {
 
 NAPI_MODULE_INIT() {
   VMState *vm = (VMState *)calloc(1, sizeof(VMState));
+  if (!vm) {
+    napi_throw_error(env, NULL, "E0");
+    return NULL;
+  }
   vm->env = env;
   vm->state_refs = 1u;
   vm->next_gen = 1u;
   vm->init_state = JSC_INIT_UNINIT;
-  napi_add_env_cleanup_hook(env, vm_cleanup, vm);
-  napi_value init_fn;
-  napi_create_function(env, NULL, 0, vm_init_call, vm, &init_fn);
+  napi_value init_fn = NULL;
+  if (napi_create_function(env, NULL, 0, vm_init_call, vm, &init_fn) != napi_ok) {
+    free(vm);
+    return NULL;
+  }
+  if (napi_add_env_cleanup_hook(env, vm_cleanup, vm) != napi_ok) {
+    free(vm);
+    napi_throw_error(env, NULL, "E0");
+    return NULL;
+  }
   return init_fn;
 }
 `;

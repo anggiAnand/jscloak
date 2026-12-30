@@ -17,6 +17,7 @@ import "./crypto/phase3-4.test.cjs";
 import "./crypto/phase5-loader.test.cjs";
 import "./crypto/phase6-eligibility.test.cjs";
 import "./crypto/phase7-runtime-integration.test.cjs";
+import "./crypto/phase7-hardening.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2236,8 +2237,8 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
       "JSCEnvObservation observation = jsc_env_probe();",
       "JSCEnvObservation observation = jsc_env_probe(); if (jsc_mock_traced) observation.signals |= JSC_AD_SIGNAL_TRACER;"
     ).replace(
-      "  napi_value init_fn;",
-      "  napi_value tfn = NULL; napi_create_function(env, NULL, 0, jsc_toggle_mock_tracer, NULL, &tfn);\n  napi_value init_fn;"
+      "  napi_value init_fn = NULL;",
+      "  napi_value tfn = NULL; napi_create_function(env, NULL, 0, jsc_toggle_mock_tracer, NULL, &tfn);\n  napi_value init_fn = NULL;"
     ).replace(
       "  return init_fn;",
       "  napi_set_named_property(env, init_fn, \"_dbgSim\", tfn);\n  return init_fn;"
