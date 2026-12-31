@@ -15,7 +15,8 @@
 | [Requirements](#requirements) | Runtime and toolchain prerequisites |
 | [Installation](#installation) | Get the project running |
 | [Quick start](#quick-start) | Basic usage |
-| [Build profiles](#build-profiles) | Native and portable output |
+| [Protection presets](#protection-presets) | Standard and Maximum protection policy |
+| [Build profiles](#build-profiles) | Native and portable runtime composition |
 | [Locked artifacts](#locked-artifacts) | Encrypted packaging and credential modes |
 | [CLI reference](#cli-reference) | Common command-line options |
 | [Testing](#testing) | Run tests and CI |
@@ -30,6 +31,7 @@
 - AST-based transformations, including identifier renaming, constant transformation, and control-flow flattening; generated JavaScript launchers are also compacted and have eligible local bindings mangled without renaming external properties.
 - Full-program bytecode virtualization for supported application modules, with unsupported constructs rejected before artifact emission.
 - Per-build VM diversification, including constant-pool permutation and selected fused instructions, across native, WebAssembly, and JavaScript execution tiers.
+- Standard and Maximum protection presets, separate from native and portable runtime profiles.
 - Native Node-API execution, with an optional portable profile.
 - Configurable runtime checks and anti-debug policy.
 - Optional authenticated locked artifacts using ChaCha20-Poly1305, Argon2id, and HPKE recipient wrapping.
@@ -43,7 +45,7 @@ JSCloak is a build-time tool. It does not replace server-side authorization, sec
 1. **Collect modules** reachable from the selected entry point.
 2. **Lower syntax** into the supported compilation subset.
 3. **Transform the AST** according to the selected options.
-4. **Compile eligible functions** into the custom VM representation.
+4. **Compile the complete application bundle** into the selected VM image representation; unsupported constructs fail before packaging.
 5. **Build and package runtime components** for the selected profile.
 6. **Initialize the generated program** with runtime validation and backend selection.
 
@@ -77,10 +79,16 @@ The CLI can be invoked directly with Node.js; no global installation is required
 
 ## Quick start
 
-Protect a JavaScript entry point:
+Protect a JavaScript entry point with the default Standard preset and native runtime profile:
 
 ```sh
 node jscloak.js ./src/index.js --output ./dist/index.protected.js
+```
+
+Choose the native-only Maximum preset:
+
+```sh
+node jscloak.js ./src/index.js --preset maximum --output ./dist/index.maximum.js
 ```
 
 For TypeScript input:
@@ -101,17 +109,39 @@ Show all available options:
 node jscloak.js --help
 ```
 
+## Protection presets
+
+A protection preset defines the user-facing security policy. It is separate from the runtime profile, which determines which VM execution tiers are packaged.
+
+**Standard** is the default. It requires complete VM compilation, uses the existing standard VM hardening level, and keeps the native runtime as the default profile. Select the portable profile separately when additional execution tiers are needed.
+
+**Maximum** is a native-only preset. It requires successful native Node-API compilation, enables intense native VM hardening, and omits the application WASM and JavaScript VM fallback tiers. It fails rather than silently downgrading when native compilation is unavailable. It cannot be combined with `--profile portable`, `--no-compile`, `--no-vm`, or a conflicting explicit `--vm-hardening` value.
+
+```sh
+# Standard + portable runtime tiers
+node jscloak.js ./src/index.js --preset standard --profile portable
+
+# Maximum + native-only + intense hardening
+node jscloak.js ./src/index.js --preset maximum
+```
+
+`--no-minify` is a diagnostic/compatibility opt-out for the generated JavaScript launcher. It retains the readable formatting and skips the finalizer's local identifier mangling, but still verifies the required hashbang, JSCloak marker, strict-mode directive, and JavaScript syntax. It does not disable VM compilation or change the VM image.
+
+The separate `--no-vm` AST-only mode is outside both VM preset guarantees. It does not receive the whole-program virtualization contract. The AST transformation switches (`--no-rename`, `--no-const-enc`, and `--no-flatten`) affect eligible source transformations or launcher snippets. They are not controls for VM dispatcher diversification, VM constant-pool encryption, or backend handler representation. Pre-compilation renaming may change source-level names that are later represented in the VM image, but it does not select or rewrite the VM instruction schema.
+
 ## Build profiles
 
-JSCloak provides two build profiles:
+For Standard builds, JSCloak provides two runtime profiles:
 
 - **native (default):** requires a successful native Node-API build and does not package the portable WebAssembly or JavaScript VM fallback tiers.
 - **portable (explicit opt-in):** packages the native tier when available, a WebAssembly VM tier unless `--no-wasm` is selected, and a JavaScript VM fallback. The JavaScript fallback is more inspectable and is accompanied by a warning.
 
+Maximum is always native-only; the runtime profile is therefore not configurable for that preset.
+
 Choose the profile explicitly when portability is required:
 
 ```sh
-node jscloak.js ./src/index.js --profile portable --output ./dist/index.portable.js
+node jscloak.js ./src/index.js --preset standard --profile portable --output ./dist/index.portable.js
 ```
 
 The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](SECURITY.md).
@@ -151,8 +181,9 @@ The `--key` meaning is a breaking change: it now enables encrypted packaging wit
 | `-r, --root <dir>` | Project root for resolving local imports. |
 | `-p, --preserve <names>` | Comma-separated names excluded from renaming. |
 | `--compiler <cc>` | Select a compatible C compiler. |
-| `--profile <name>` | Build profile: `native` (default) or `portable`. |
-| `--vm-hardening <level>` | Dispatcher hardening level. |
+| `--preset <name>` | Protection policy: `standard` (default) or `maximum` (native-only, intense hardening). |
+| `--profile <name>` | Standard runtime profile: `native` (default) or `portable`. |
+| `--vm-hardening <level>` | Native/WASM VM dispatcher hardening: `off`, `standard`, or `intense`; Maximum requires `intense`. |
 | `--anti-debug-policy <mode>` | Anti-debug policy: `off`, `observe`, or `enforce`. |
 | `--anti-debug` | Compatibility alias for the enforcing policy. |
 | --key | Build a locked artifact with a generated 32-byte recovery key; no argument. |
@@ -166,11 +197,12 @@ The `--key` meaning is a breaking change: it now enables encrypted packaging wit
 | `--precheck-expected <value>` | Expected precheck result. |
 | `--no-compile` | Skip native compilation where the selected profile permits it. |
 | `--no-wasm` | Skip the portable WebAssembly VM tier. Portable locked artifacts still embed the crypto-only WASM helper needed for password/recipient unlocking. |
-| `--no-vm` | Disable VM compilation and use AST transformations only. |
+| `--no-vm` | Use the separate AST-only mode, outside the Standard/Maximum VM guarantees. |
+| `--no-minify` | Preserve generated JavaScript formatting and skip final local-name mangling; header and syntax checks remain enabled. |
 | `--selective`, `--vm-only`, `--skip-vm` | Removed. VM-enabled builds require complete whole-module virtualization; use `--no-vm` for the separate AST-only mode. |
-| `--no-rename` | Disable identifier renaming. |
-| `--no-const-enc` | Disable constant transformation. |
-| `--no-flatten` | Disable control-flow flattening. |
+| `--no-rename` | Disable pre-compilation AST identifier renaming and eligible snippet renaming; does not disable VM dispatcher/opcode diversification. |
+| `--no-const-enc` | Disable AST-source and eligible snippet constant transforms; it is not a VM constant-pool encryption switch. |
+| `--no-flatten` | Disable AST-source and eligible snippet control-flow flattening; it does not flatten VM instruction streams. |
 | `--debug-telemetry` | Enable gated diagnostics. |
 | `--force-recloak` | Permit processing existing JSCloak output. |
 | `--seed <integer>` | Set a deterministic build seed. |

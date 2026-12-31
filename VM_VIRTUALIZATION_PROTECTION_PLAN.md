@@ -1,10 +1,15 @@
 # JSCloak: Full-Program Virtualization and Interpreter Protection
 
 **Document type:** Accepted architecture and implementation roadmap
-**Status:** Accepted; Stages 0–1, Stage 2 finalizer, Stage 3 interpreter core, and the initial Stage 4 VM-image diversification/fusion implementation executed and locally qualified on `testing` (full local suite: Node 26.14.0, 154/154); `experiments/vm-architecture` is checkpointed at Phase 4 and reserved for experiments; hosted Windows/macOS qualification and Stages 5–6 remain pending
+
+**Status:** Stages 0–5 are implemented; Stage 6 local qualification is complete on `testing` (Node 26.14.0 full suite: 161/161). Hosted Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22.x / 24.x qualification remains pending; `experiments/vm-architecture` remains checkpointed at Phase 4.
+
 **Plan date:** 2026-12-31
+
 **Repository:** anggiAnand/jscloak
+
 **Implementation branch:** `testing` (initially synchronized with `main` at `9edf9d03d9eb9ff9c9dcb4b484c928864a5fe10e074c7e57f2d0b17430870f2d`)
+
 **Scope:** Full-program VM enforcement, generated JavaScript output obfuscation, portable interpreter hardening, VM diversification, and Standard/Maximum presets
 
 > This plan describes a practical obfuscation and virtualization programme. It does not claim that a local program can be made impossible to reverse engineer. The objective is to make the generated artifact less immediately readable and to increase the work required to understand its application semantics and runtime implementation, while preserving program behavior and reasonable performance.
@@ -934,6 +939,22 @@ Keep these independent:
 - Existing locked credential and envelope options retain their semantics.
 - Help output describes actual feature scope accurately.
 
+### 12.5 Execution record (2026-12-31)
+
+**Status:** Implemented and locally qualified on `testing`; hosted platform qualification remains part of Stage 6.
+
+**Centralized policy resolution.** `resolveBuildPolicy()` in `jscloak.js` is the single normalization point for Standard/Maximum, runtime profile, VM use, native/WASM compilation intent, hardening level, and finalizer minification. Standard preserves the existing native-default / portable-opt-in behavior. Maximum resolves to native-only, intense native hardening, no application WASM tier, and no JavaScript fallback. It rejects an explicitly portable profile, `--no-compile`, `--no-vm`, and a conflicting explicit `--vm-hardening` value. It does not silently repair contradictory user input. The public CLI adds only `--preset` and `--no-minify`; it does not expose experimental VM architecture or handler knobs.
+
+**Diagnostic finalization opt-out.** `--no-minify` bypasses Terser output compaction and the finalizer's local identifier mangling while retaining hashbang/marker/strict-directive checks and the non-executing `node:vm` syntax gate. The normal minified path retains the Stage 2 Terser configuration. The `--no-rename`, `--no-const-enc`, and `--no-flatten` help/documentation now accurately describe their pre-compilation AST-source / eligible launcher-snippet scope rather than presenting them as VM dispatcher, constant-pool encryption, or handler controls. Pre-compilation renaming can change source-level names later represented in the image, but does not choose the VM instruction schema.
+
+**Compiler-owned capability descriptor.** `compileBundleToVM()` now returns `vmCapabilities` beside the exact `vmImage`. The descriptor currently identifies the stack architecture, VM image format and emitted format version, instruction schema (V1 for V1 images and V2 when fused V2 operand forms are present), operand encoding, and interpreter backends compatible with that image. Orchestration checks capability declarations before choosing native/WASM tiers; native profiles fail closed without native compatibility, while Standard portable profiles require a compatible JavaScript fallback and omit optional native/WASM tiers if the compiler does not declare compatibility. The CLI policy itself does not depend on the current architecture, opcode count, fused-opcode catalogue, or a hard-coded V1/V2 decision. A future experimental architecture must update the compiler-owned descriptor and matching backend implementation; Stage 5 policy remains unchanged.
+
+**Metadata and locked compatibility.** Ordinary bundle metadata records the preset and the compiler-emitted capability descriptor inside its existing protected metadata envelope. AST-only artifacts identify their mode as `ast-only` rather than claiming a VM preset. Native V1 and portable V2 locked manifests accept an optional, bounded capability descriptor; the existing locked payload magic/header versions are unchanged, and legacy manifests without the descriptor remain readable. The capability fields are validated and frozen on parsing. This is additive metadata, not a claim that every declared compatible backend is packaged in a particular artifact; the manifest describes VM-image/backend compatibility, while the existing payload fields identify which binaries are actually present.
+
+**Documentation research.** The implementation follows the official Terser API contract for disabling compression, configuring binding mangling independently from property/top-level mangling, preserving function names, and enabling shebang parsing. The CLI continues to use Node's documented `process.argv` model. References are listed in Section 20.7.
+
+**Local test evidence.** The focused Stage 5 test file passed 6/6, the Phase 3/finalizer suite passed 7/7, the locked loader/VM eligibility/portable runtime integration suites passed 17/17, and Stage 4 diversification plus Stage 5 capability integration passed together 9/9. The full `npm test` suite passed **160/160, 0 failed, 0 skipped, 0 todo** on Node 26.14.0 (Arch Linux). An additional assertion in the actual locked multi-module integration test checks that the emitted authenticated payload contains the expected architecture, image format/version, instruction-schema ID, and compatible backend list; that focused integration file was rerun after the full-suite result.
+
 ---
 
 ## 13. Stage 6 — Integrated qualification and acceptance
@@ -1006,6 +1027,44 @@ Do not:
 - Trigger CI for a trivial change that does not justify it.
 
 When a small fix is made without a new test or documentation change, briefly explain it in the commit description. Larger compiler/runtime changes deserve representative regression coverage and cross-platform qualification.
+
+### 13.7 Execution record (2026-12-31)
+
+**Status:** Local Phase 6 qualification completed on `testing`; the supported hosted matrix is still an acceptance gate. No commit, push, merge, or change to `main` was made.
+
+**Phase 0–5 audit.** The review covered the whole-program VM eligibility and packager boundary, final artifact generation, VM image serialization/parsing, V1/V2 diversification and fused-instruction remapping, native/WASM/JavaScript interpreter paths, preset resolution, standard and locked packaging, and credential/authentication lifecycle. The existing regression suite exercises malformed image/envelope/manifest inputs, operand and branch bounds, closure-parent validation, stack underflow, cross-backend semantics, authenticated payload rejection, native-loader lifecycle, and secret cleanup. No confirmed Critical or High severity vulnerability was found in the reviewed implementation. This is a repository-level engineering audit supported by the stated tests, not an independent penetration test or a proof that no vulnerabilities exist.
+
+**Finding fixed before qualification.** The audit found one Medium-severity forward-compatibility/correctness weakness in Stage 5: the orchestration layer verified that a declared backend name had a build adapter, but did not verify that the adapter actually supported the descriptor's architecture, image format, version, instruction schema, and operand encoding. The current compiler emits a supported stack-VM tuple, so no current artifact mismatch was demonstrated. However, a future compiler change could have been accepted by policy and fail only when the backend parsed the image. `VM_BACKEND_ADAPTERS` now contains explicit tuple-compatibility predicates for native, WASM, and JavaScript adapters; unsupported architecture, format/version/schema combinations, and operand encodings fail closed before packaging. Focused tests cover those negative cases. The public Standard/Maximum policy remains independent of VM architecture; a future image family must be explicitly implemented by the relevant adapters.
+
+**Low-severity policy API edge fixed.** The public resolver previously treated an own `vmHardening` property whose value was `undefined` or `null` as an explicit hardening override. This could reject a Maximum preset when a caller forwarded an optional-but-undefined field. Omitted-value semantics now treat both values as no override; explicitly supplied conflicting values are still rejected. Focused regression assertions cover both cases. This was an API usability defect, not a security vulnerability.
+
+**Interaction coverage added.** Added `[STAGE-6][MAXIMUM-LOCKED-01]` to the existing preset integration test file. It builds a Maximum `--key` artifact, checks that it uses the stripped native locked loader rather than the ordinary multi-tier launcher, and successfully executes it with the recovery key. Wrong-key rejection and interactive retry behavior remain covered by the dedicated credential-flow tests; the new test deliberately does not launch an interactive wrong-key prompt in a noninteractive test process.
+
+**Full local regression result.** After both audit fixes and the Maximum-locked integration test, `npm test` completed on Arch Linux x86_64 / Node `v26.14.0`: **161 passed, 0 failed, 0 cancelled, 0 skipped, 0 TODO** (approximately 160.0 seconds). This includes the existing VM-conformance, image-mutation, locked-payload, cryptographic-provider, lifecycle, and generated-artifact regression coverage. The focused preset file passed 7/7. `git diff --check` and `node --check` on the changed JavaScript files also passed.
+
+**Artifact/build sample.** A single local build sample of the same arithmetic-heavy fixture produced compact/minified artifacts:
+
+| Profile | Build time | Artifact bytes | Packaged runtime tiers |
+|---|---:|---:|---|
+| Standard native | 1,101.74 ms | 43,099 | Native |
+| Standard portable | 1,423.49 ms | 74,419 | Native + WASM + JavaScript fallback |
+| Maximum | 1,223.35 ms | 48,455 | Native |
+
+Maximum was 5,356 bytes (about 12.4%) larger than Standard native in this fixture, consistent with its more intensive native hardening. Portable was 31,320 bytes (about 72.7%) larger than Standard native because it packages additional execution tiers. These are one-build measurements, not stable build-time averages.
+
+**Runtime sample.** On Node `v26.14.0`, the workload was eight calls to a 100,000-iteration arithmetic/modulo/bitwise kernel. All three backends returned the same result (`5374726`). After one warm-up and seven measured process runs, medians were:
+
+| Backend | Process startup + initialization + work | In-program VM work |
+|---|---:|---:|
+| Native | 1,188.96 ms | 1,139.80 ms |
+| WASM | 1,375.13 ms | 1,292.08 ms |
+| JavaScript | 265.53 ms | 227.13 ms |
+
+This narrow workload ran faster through the JavaScript interpreter than through native or WASM. The result illustrates why backend performance cannot be inferred from implementation language alone; per-instruction host-boundary costs, JIT optimization, workload shape, and VM semantics matter. It does not establish a general backend ranking. Build time was sampled once per artifact; runtime numbers are medians of seven process samples. Peak memory/allocation measurements were not collected in this run, and representative application workloads remain desirable before setting tighter performance budgets.
+
+**Cross-platform gate not yet run.** The local machine provides only Linux / Node 26.14.0. The six hosted jobs (Ubuntu 24.04, Windows 2022, and macOS 26, each on Node 22.x and 24.x) have not been executed against this final local worktree. The current workflow runs Ubuntu and Windows on pushes to `testing`; the macOS pair requires the workflow-dispatch `include_macos: true` input (or its configured experimental-branch trigger). Because the changes are uncommitted and no push was authorized, no hosted result is claimed. Stage 6 is locally qualified, not fully accepted for release until that matrix passes.
+
+**Threat-boundary note.** Native-only, virtualization, minification, randomized dispatch, and encrypted locked payloads raise analysis cost or protect data before authentication; none prevents an analyst controlling the local process from instrumenting execution or observing materialized runtime data. This remains a documented design limit, not a newly discovered defect.
 
 ### Final acceptance criteria
 
@@ -1083,7 +1142,7 @@ The initial Stage 4 implementation is now locally executed on `testing`; it does
 
 The crypto-loader implementation and M1/Phase 10 closeout are complete and already integrated into the base revision recorded above. The experimental branch has been closed. The accepted VM roadmap is now being executed on `testing` only.
 
-The current Stage 0–1 changes remain local and uncommitted. No commit, push, pull request, or merge is implied by this execution record. The remaining stages should continue on `testing` in focused changes, with hosted cross-platform qualification when the scope reaches generated runtime/bytecode changes.
+The current Stage 0–6 changes remain local and uncommitted. Local Stage 6 qualification does not imply hosted matrix success. No commit, push, pull request, or merge is implied by this execution record.
 
 ---
 
@@ -1091,7 +1150,7 @@ The current Stage 0–1 changes remain local and uncommitted. No commit, push, p
 
 - The encrypted-payload workstream is closed; its reviewed merge is the base for this roadmap.
 - Continue virtualization work on `testing`; do not modify `main` as part of this roadmap.
-- Keep Stage 0–1 modifications local until explicitly asked to commit or push.
+- Keep all Stage 0–6 modifications local until explicitly asked to commit or push.
 - Do not commit unrelated working-tree changes together.
 - Prefer focused commits aligned with the accepted stages.
 - Do not push or merge experimental changes unless explicitly authorized.
@@ -1113,13 +1172,13 @@ The initial JSCloak virtualization/interpreter protection programme is complete 
 - [x] The JS interpreter production parser consumes generated numeric validation metadata rather than a readable opcode-name mapping.
 - [x] The JS interpreter has backend-specific, per-build dispatch generation.
 - [x] Existing parser, stack, exception, and lexical-environment validation remains intact.
-- [ ] Standard is the automatic default.
-- [ ] Maximum is native-only, uses intense native hardening by default, and fails rather than downgrading.
-- [ ] Runtime profile, locked packaging, anti-debug policy, preset, and AST-only mode remain conceptually separate.
+- [x] Standard is the automatic default.
+- [x] Maximum is native-only, uses intense native hardening by default, and fails rather than downgrading.
+- [x] Runtime profile, locked packaging, anti-debug policy, preset, and AST-only mode remain conceptually separate.
 - [x] Initial Stage 4 constant-pool permutation and superinstructions have demonstrated local value and native/WASM/JS parity; register-VM and broader encoding experiments are explicitly deferred.
 - [x] Artifact size and performance are measured.
 - [ ] The supported six-job hosted CI matrix passes on the final integrated revision.
-- [ ] Documentation accurately describes what is implemented and avoids impossible-protection claims.
+- [x] Documentation accurately describes what is implemented and avoids impossible-protection claims.
 
 ---
 
@@ -1216,10 +1275,12 @@ For every Stage 2–4 candidate:
 - Tan et al., [*JSIR: A Reversible Intermediate Representation for JavaScript Analysis and Transformation*](https://arxiv.org/abs/2612.14022) (2026) — AST-preserving IR, dataflow analysis, and decoder execution.
 - Zhou et al., [*From Obfuscated to Obvious: A Comprehensive JavaScript Deobfuscation Tool for Security Analysis*](https://doi.org/10.14722/ndss.2026.242198), NDSS 2026; and Jiang et al., [*CASCADE: LLM-Powered JavaScript Deobfuscator at Google*](https://arxiv.org/abs/2507.17691) — static/dynamic semantic analysis and recovery of obfuscated JavaScript.
 - Terser, [API Reference](https://terser.org/docs/api-reference/) and [official README/options](https://github.com/terser/terser/blob/master/README.md) — synchronous `minify_sync()`, shebang parsing, explicit compression/mangling controls, preserved function names, and comment filtering. These contracts informed the shared finalizer; the implementation intentionally keeps compression and top-level/property mangling disabled.
+- Terser, [Options](https://terser.org/docs/options/) — confirms `parse.shebang`, explicit `compress: false`, and independent control of mangling and property mangling; consulted for the Stage 5 diagnostic no-minify path.
+- Node.js, [Process `argv`](https://nodejs.org/api/process.html#processargv) — defines the command-line argument array consumed by the existing custom parser; consulted for the additive `--preset`/`--no-minify` CLI options.
 - Node.js, [release status table](https://nodejs.org/en/about/previous-releases) — as of 2026-12-31, Node 22, 24, and 26 are LTS while Node 18 is EOL; used when interpreting the local runtime matrix and its legacy Node 18 audit failure.
 - Google Closure Compiler documentation — additional reference for constraints around dynamic properties and external interfaces.
 - [Obfuscator.io VM documentation](https://obfuscator.io/docs/vm-obfuscation) and JS-Confuser documentation — product feature taxonomies and coverage limitations; use as product references, not independent security evaluations.
 
 ---
 
-**Planning status:** Accepted on 2026-12-31. Stages 0–1, Stage 2 finalizer integration, and the Stage 3 interpreter core are implemented and locally qualified on `testing` as recorded above. Hosted Windows/macOS qualification and Stages 4–6 remain pending. This roadmap does not authorize changes to `main`, commits, or pushes by itself.
+**Planning status:** On 2026-12-31, Stages 0–5 are implemented and Stage 6 local qualification passed on `testing` (Node 26.14.0: 161/161 tests). The Medium-severity Stage 5 backend-capability tuple validation gap found during the Phase 0–5 audit was corrected and regression-tested. Hosted Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22.x / 24.x qualification remains pending before full Stage 6 acceptance. `experiments/vm-architecture` remains at the Phase 4 checkpoint. This roadmap does not authorize changes to `main`, commits, or pushes by itself.
