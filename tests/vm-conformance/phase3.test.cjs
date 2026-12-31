@@ -437,5 +437,3 @@ test("[PHASE-3][IMAGE-06/DIAGNOSTICS] default protected output and runtime artif
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

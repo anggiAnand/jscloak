@@ -1147,5 +1147,3 @@ These references are starting points for implementation review. They do not cons
 ---
 
 **Planning boundary:** this document defines the intended architecture, decisions, implementation phases, and acceptance criteria. It does not claim that encrypted packaging, key management, or runtime integration has already been implemented.
-
-[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]
