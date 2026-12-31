@@ -40,13 +40,18 @@ static int32_t wtrap_${t}(WExecCtx *ctx) {
   }
 
   const coreHandlers = `
+static int ensure_stk(uint32_t need);
+static int ensure_trys(void);
+#define W_REQUIRE_STK(need) do { if (ensure_stk((need)) != 0) { ctx->ret_h = -1; return 2; } } while (0)
+#define W_REQUIRE_POP(need) do { if (g_sp < ctx->sp_base || g_sp - ctx->sp_base < (uint32_t)(need)) { ctx->ret_h = -1; return 2; } } while (0)
+#define W_REQUIRE_TRYS() do { if (ensure_trys() != 0) { ctx->ret_h = -1; return 2; } } while (0)
 static int32_t w_check_err(WExecCtx *ctx) {
   int32_t _eh = h_err_take();
   if (_eh < 0) return 0;
   if (g_try_sp > ctx->try_base) {
     g_try_sp--;
     g_sp = g_trys[g_try_sp].saved_sp;
-    ensure_stk(1u);
+    W_REQUIRE_STK(1u);
     g_stk[g_sp++] = _eh;
     ctx->ip = g_trys[g_try_sp].catch_ip;
     return 1;
@@ -60,40 +65,41 @@ static int32_t w_check_err(WExecCtx *ctx) {
   int32_t _r = (val_expr); \\
   int32_t _ew = w_check_err(ctx); \\
   if (_ew != 0) return (_ew == 1) ? 0 : 2; \\
-  ensure_stk(1u); \\
+  W_REQUIRE_STK(1u); \\
   g_stk[g_sp++] = _r; \\
   return 0; \\
 } while (0)
 
 static int32_t wh_CONST(WExecCtx *ctx) {
   uint16_t idx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
-  ensure_stk(1u);
+  W_REQUIRE_STK(1u);
   g_stk[g_sp++] = h_const(idx);
   return 0;
 }
 static int32_t wh_GET_LOC(WExecCtx *ctx) {
   uint16_t s = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
-  ensure_stk(1u);
+  W_REQUIRE_STK(1u);
   g_stk[g_sp++] = h_get_slot(ctx->env_h, 0u, s);
   return 0;
 }
 static int32_t wh_SET_LOC(WExecCtx *ctx) {
   uint16_t s = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP(1u);
   h_set_slot(ctx->env_h, 0u, s, g_stk[g_sp - 1u]);
   return 0;
 }
 static int32_t wh_GET_UP(WExecCtx *ctx) {
   uint16_t d = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
   uint16_t s = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
-  ensure_stk(1u);
-  g_stk[g_sp++] = h_get_slot(ctx->env_h, d, s);
-  return 0;
+  W_TRY_END_PUSH(h_get_slot(ctx->env_h, d, s));
 }
 static int32_t wh_SET_UP(WExecCtx *ctx) {
   uint16_t d = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
   uint16_t s = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP(1u);
   h_set_slot(ctx->env_h, d, s, g_stk[g_sp - 1u]);
-  return 0;
+  int32_t ew = w_check_err(ctx);
+  return (ew == 2) ? 2 : 0;
 }
 static int32_t wh_GET_GLOBAL(WExecCtx *ctx) {
   uint16_t idx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
@@ -102,63 +108,69 @@ static int32_t wh_GET_GLOBAL(WExecCtx *ctx) {
 static int32_t wh_SET_GLOBAL(WExecCtx *ctx) {
   uint16_t idx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
   uint8_t is_strict = ctx->code[ctx->ip++];
+  W_REQUIRE_POP(1u);
   h_global(is_strict ? 3u : 1u, idx, g_stk[g_sp - 1u]);
   int32_t ew = w_check_err(ctx);
   return (ew == 2) ? 2 : 0;
 }
 static int32_t wh_TYPEOF_GLOBAL(WExecCtx *ctx) {
   uint16_t idx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
-  ensure_stk(1u);
+  W_REQUIRE_STK(1u);
   g_stk[g_sp++] = h_global(2u, idx, 0);
   return 0;
 }
-static int32_t wh_GET_THIS(WExecCtx *ctx) { ensure_stk(1u); g_stk[g_sp++] = ctx->this_h; return 0; }
-static int32_t wh_GET_CTX(WExecCtx *ctx) { ensure_stk(1u); g_stk[g_sp++] = ctx->ctx_h; return 0; }
-static int32_t wh_GET_ARGS(WExecCtx *ctx) { ensure_stk(1u); g_stk[g_sp++] = ctx->args_h; return 0; }
-static int32_t wh_GET_SELF(WExecCtx *ctx) { ensure_stk(1u); g_stk[g_sp++] = ctx->self_h; return 0; }
-static int32_t wh_POP(WExecCtx *ctx) { (void)ctx; g_sp--; return 0; }
-static int32_t wh_DUP(WExecCtx *ctx) { (void)ctx; ensure_stk(1u); g_stk[g_sp] = g_stk[g_sp - 1u]; g_sp++; return 0; }
+static int32_t wh_GET_THIS(WExecCtx *ctx) { W_REQUIRE_STK(1u); g_stk[g_sp++] = ctx->this_h; return 0; }
+static int32_t wh_GET_CTX(WExecCtx *ctx) { W_REQUIRE_STK(1u); g_stk[g_sp++] = ctx->ctx_h; return 0; }
+static int32_t wh_GET_ARGS(WExecCtx *ctx) { W_REQUIRE_STK(1u); g_stk[g_sp++] = ctx->args_h; return 0; }
+static int32_t wh_GET_SELF(WExecCtx *ctx) { W_REQUIRE_STK(1u); g_stk[g_sp++] = ctx->self_h; return 0; }
+static int32_t wh_POP(WExecCtx *ctx) { W_REQUIRE_POP(1u); g_sp--; return 0; }
+static int32_t wh_DUP(WExecCtx *ctx) { W_REQUIRE_POP(1u); W_REQUIRE_STK(1u); g_stk[g_sp] = g_stk[g_sp - 1u]; g_sp++; return 0; }
 static int32_t wh_DUP2(WExecCtx *ctx) {
-  (void)ctx;
-  ensure_stk(2u);
+  W_REQUIRE_POP(2u);
+  W_REQUIRE_STK(2u);
   g_stk[g_sp] = g_stk[g_sp - 2u];
   g_stk[g_sp + 1u] = g_stk[g_sp - 1u];
   g_sp += 2u;
   return 0;
 }
 static int32_t wh_SWAP(WExecCtx *ctx) {
-  (void)ctx;
+  W_REQUIRE_POP(2u);
   int32_t t = g_stk[g_sp - 1u];
   g_stk[g_sp - 1u] = g_stk[g_sp - 2u];
   g_stk[g_sp - 2u] = t;
   return 0;
 }
-static int32_t wh_NEW_OBJ(WExecCtx *ctx) { (void)ctx; ensure_stk(1u); g_stk[g_sp++] = h_obj(); return 0; }
+static int32_t wh_NEW_OBJ(WExecCtx *ctx) { (void)ctx; W_REQUIRE_STK(1u); g_stk[g_sp++] = h_obj(); return 0; }
 static int32_t wh_NEW_ARR(WExecCtx *ctx) {
   uint16_t cnt = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
   int32_t ah = h_arr((uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
   g_sp -= cnt;
-  ensure_stk(1u);
+  W_REQUIRE_STK(1u);
   g_stk[g_sp++] = ah;
   return 0;
 }
 static int32_t wh_GET_PROP(WExecCtx *ctx) {
+  W_REQUIRE_POP(2u);
   int32_t k = g_stk[--g_sp], o = g_stk[--g_sp];
   W_TRY_END_PUSH(h_prop(0u, o, k, 0));
 }
 static int32_t wh_SET_PROP(WExecCtx *ctx) {
+  W_REQUIRE_POP(3u);
   int32_t v = g_stk[--g_sp], k = g_stk[--g_sp], o = g_stk[--g_sp];
   W_TRY_END_PUSH(h_prop(1u, o, k, v));
 }
 static int32_t wh_DEL_PROP(WExecCtx *ctx) {
+  W_REQUIRE_POP(2u);
   int32_t k = g_stk[--g_sp], o = g_stk[--g_sp];
   W_TRY_END_PUSH(h_prop(2u, o, k, 0));
 }
 static int32_t wh_NEW_REGEX(WExecCtx *ctx) {
+  W_REQUIRE_POP(2u);
   int32_t f = g_stk[--g_sp], p = g_stk[--g_sp];
   W_TRY_END_PUSH(h_regex(p, f));
 }
 static int32_t wh_UNARY(WExecCtx *ctx) {
+  W_REQUIRE_POP(1u);
   uint8_t op = ctx->cur_op;
   uint32_t ucode = (op == JSC_OP_NEG) ? 0u : (op == JSC_OP_POS) ? 1u : (op == JSC_OP_NOT) ? 2u :
                    (op == JSC_OP_BIT_NOT) ? 3u : (op == JSC_OP_TYPEOF) ? 4u : 5u;
@@ -166,6 +178,7 @@ static int32_t wh_UNARY(WExecCtx *ctx) {
   W_TRY_END_PUSH(h_un(ucode, a));
 }
 static int32_t wh_BINARY(WExecCtx *ctx) {
+  W_REQUIRE_POP(2u);
   uint8_t op = ctx->cur_op;
   uint32_t bcode =
     (op == JSC_OP_ADD) ? 0u : (op == JSC_OP_SUB) ? 1u : (op == JSC_OP_MUL) ? 2u : (op == JSC_OP_DIV) ? 3u :
@@ -182,6 +195,7 @@ static int32_t wh_JMP(WExecCtx *ctx) {
   return 0;
 }
 static int32_t wh_JMP_COND(WExecCtx *ctx) {
+  W_REQUIRE_POP(1u);
   int32_t rel = ri32(ctx->code + ctx->ip); ctx->ip += 4;
   int32_t b = h_truthy(g_stk[--g_sp]);
   if ((ctx->cur_op == JSC_OP_JMP_FALSE && !b) || (ctx->cur_op == JSC_OP_JMP_TRUE && b)) {
@@ -191,7 +205,7 @@ static int32_t wh_JMP_COND(WExecCtx *ctx) {
 }
 static int32_t wh_PUSH_TRY(WExecCtx *ctx) {
   int32_t rel = ri32(ctx->code + ctx->ip); ctx->ip += 4;
-  ensure_trys();
+  W_REQUIRE_TRYS();
   g_trys[g_try_sp].catch_ip = (uint32_t)((int32_t)ctx->ip + rel);
   g_trys[g_try_sp].saved_sp = g_sp;
   g_try_sp++;
@@ -202,11 +216,12 @@ static int32_t wh_POP_TRY(WExecCtx *ctx) {
   return 0;
 }
 static int32_t wh_THROW(WExecCtx *ctx) {
+  W_REQUIRE_POP(1u);
   int32_t ex = g_stk[--g_sp];
   if (g_try_sp > ctx->try_base) {
     g_try_sp--;
     g_sp = g_trys[g_try_sp].saved_sp;
-    ensure_stk(1u);
+    W_REQUIRE_STK(1u);
     g_stk[g_sp++] = ex;
     ctx->ip = g_trys[g_try_sp].catch_ip;
     return 0;
@@ -216,11 +231,13 @@ static int32_t wh_THROW(WExecCtx *ctx) {
   return 2;
 }
 static int32_t wh_RET(WExecCtx *ctx) {
+  W_REQUIRE_POP(1u);
   ctx->ret_h = g_stk[--g_sp];
   return 1;
 }
 static int32_t wh_CALL(WExecCtx *ctx) {
   uint16_t cnt = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP((uint32_t)cnt + 1u);
   int32_t fn_h = g_stk[g_sp - cnt - 1u];
   int32_t r = h_call(0u, fn_h, 0, (uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
   g_sp -= (cnt + 1u);
@@ -228,6 +245,7 @@ static int32_t wh_CALL(WExecCtx *ctx) {
 }
 static int32_t wh_CALL_METHOD(WExecCtx *ctx) {
   uint16_t cnt = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP((uint32_t)cnt + 2u);
   int32_t o_h = g_stk[g_sp - cnt - 2u];
   int32_t k_h = g_stk[g_sp - cnt - 1u];
   int32_t r = h_call(1u, o_h, k_h, (uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
@@ -236,6 +254,7 @@ static int32_t wh_CALL_METHOD(WExecCtx *ctx) {
 }
 static int32_t wh_NEW(WExecCtx *ctx) {
   uint16_t cnt = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP((uint32_t)cnt + 1u);
   int32_t ctor_h = g_stk[g_sp - cnt - 1u];
   int32_t r = h_call(2u, ctor_h, 0, (uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
   g_sp -= (cnt + 1u);
@@ -243,14 +262,18 @@ static int32_t wh_NEW(WExecCtx *ctx) {
 }
 static int32_t wh_CLOSURE(WExecCtx *ctx) {
   uint16_t cidx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
-  ensure_stk(1u);
+  W_REQUIRE_STK(1u);
   g_stk[g_sp++] = h_closure(cidx, ctx->env_h);
   return 0;
 }
 static int32_t wh_FOR_IN_KEYS(WExecCtx *ctx) {
+  W_REQUIRE_POP(1u);
   int32_t o = g_stk[--g_sp];
   W_TRY_END_PUSH(h_forin(o));
 }
+#undef W_REQUIRE_STK
+#undef W_REQUIRE_POP
+#undef W_REQUIRE_TRYS
 `;
 
   const wHandlerName = (opName) => {
@@ -393,7 +416,7 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
 
   uint32_t sp_base = g_sp;
   uint32_t try_base = g_try_sp;
-  ensure_stk(32u);
+  if (ensure_stk(32u) != 0) { g_sp = sp_base; g_try_sp = try_base; return -1; }
 
   WExecCtx ctx;
   ctx.env_h = env_h;
@@ -439,7 +462,10 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
 
   uint32_t sp_base = g_sp;
   uint32_t try_base = g_try_sp;
-  ensure_stk(32);
+  if (ensure_stk(32u) != 0) { g_sp = sp_base; g_try_sp = try_base; return -1; }
+  #define BASE_REQUIRE_STK(need) do { if (ensure_stk((need)) != 0) { g_sp = sp_base; g_try_sp = try_base; return -1; } } while (0)
+  #define BASE_REQUIRE_POP(need) do { if (g_sp < sp_base || g_sp - sp_base < (uint32_t)(need)) { g_sp = sp_base; g_try_sp = try_base; return -1; } } while (0)
+  #define BASE_REQUIRE_TRYS() do { if (ensure_trys() != 0) { g_sp = sp_base; g_try_sp = try_base; return -1; } } while (0)
 
   const uint8_t *code = fn->code;
   uint32_t clen = fn->code_len;
@@ -451,7 +477,7 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
       if (g_try_sp > try_base) { \\
         g_try_sp--; \\
         g_sp = g_trys[g_try_sp].saved_sp; \\
-        ensure_stk(1); \\
+        BASE_REQUIRE_STK(1u); \\
         g_stk[g_sp++] = _eh; \\
         ip = g_trys[g_try_sp].catch_ip; \\
         goto next_op; \\
@@ -469,92 +495,104 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
     uint8_t op = code[ip++];
     if (op == JSC_OP_CONST) {
       uint16_t idx = ru16(code + ip); ip += 2;
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = h_const(idx);
     } else if (op == JSC_OP_GET_LOC) {
       uint16_t s = ru16(code + ip); ip += 2;
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = h_get_slot(env_h, 0, s);
     } else if (op == JSC_OP_SET_LOC) {
       uint16_t s = ru16(code + ip); ip += 2;
+      BASE_REQUIRE_POP(1u);
       h_set_slot(env_h, 0, s, g_stk[g_sp - 1]);
     } else if (op == JSC_OP_GET_UP) {
       uint16_t d = ru16(code + ip); ip += 2;
       uint16_t s = ru16(code + ip); ip += 2;
-      ensure_stk(1);
-      g_stk[g_sp++] = h_get_slot(env_h, d, s);
+      int32_t r = h_get_slot(env_h, d, s);
+      CHECK_WERR();
+      BASE_REQUIRE_STK(1u);
+      g_stk[g_sp++] = r;
     } else if (op == JSC_OP_SET_UP) {
       uint16_t d = ru16(code + ip); ip += 2;
       uint16_t s = ru16(code + ip); ip += 2;
+      BASE_REQUIRE_POP(1u);
       h_set_slot(env_h, d, s, g_stk[g_sp - 1]);
+      CHECK_WERR();
     } else if (op == JSC_OP_GET_GLOBAL) {
       uint16_t idx = ru16(code + ip); ip += 2;
       int32_t r = h_global(0, idx, 0);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_SET_GLOBAL) {
       uint16_t idx = ru16(code + ip); ip += 2;
       uint8_t is_strict = code[ip++];
+      BASE_REQUIRE_POP(1u);
       h_global(is_strict ? 3 : 1, idx, g_stk[g_sp - 1]);
       CHECK_WERR();
     } else if (op == JSC_OP_TYPEOF_GLOBAL) {
       uint16_t idx = ru16(code + ip); ip += 2;
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = h_global(2, idx, 0);
     } else if (op == JSC_OP_GET_THIS) {
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = this_h;
     } else if (op == JSC_OP_GET_CTX) {
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = ctx_h;
     } else if (op == JSC_OP_GET_ARGS) {
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = args_h;
     } else if (op == JSC_OP_GET_SELF) {
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = self_h;
-    } else if (op == JSC_OP_POP) { g_sp--; }
-    else if (op == JSC_OP_DUP) { ensure_stk(1); g_stk[g_sp] = g_stk[g_sp - 1]; g_sp++; }
-    else if (op == JSC_OP_DUP2) { ensure_stk(2); g_stk[g_sp] = g_stk[g_sp - 2]; g_stk[g_sp + 1] = g_stk[g_sp - 1]; g_sp += 2; }
-    else if (op == JSC_OP_SWAP) { int32_t t = g_stk[g_sp - 1]; g_stk[g_sp - 1] = g_stk[g_sp - 2]; g_stk[g_sp - 2] = t; }
-    else if (op == JSC_OP_NEW_OBJ) { ensure_stk(1); g_stk[g_sp++] = h_obj(); }
+    } else if (op == JSC_OP_POP) { BASE_REQUIRE_POP(1u); g_sp--; }
+    else if (op == JSC_OP_DUP) { BASE_REQUIRE_POP(1u); BASE_REQUIRE_STK(1u); g_stk[g_sp] = g_stk[g_sp - 1]; g_sp++; }
+    else if (op == JSC_OP_DUP2) { BASE_REQUIRE_POP(2u); BASE_REQUIRE_STK(2u); g_stk[g_sp] = g_stk[g_sp - 2]; g_stk[g_sp + 1] = g_stk[g_sp - 1]; g_sp += 2; }
+    else if (op == JSC_OP_SWAP) { BASE_REQUIRE_POP(2u); int32_t t = g_stk[g_sp - 1]; g_stk[g_sp - 1] = g_stk[g_sp - 2]; g_stk[g_sp - 2] = t; }
+    else if (op == JSC_OP_NEW_OBJ) { BASE_REQUIRE_STK(1u); g_stk[g_sp++] = h_obj(); }
     else if (op == JSC_OP_NEW_ARR) {
       uint16_t cnt = ru16(code + ip); ip += 2;
+      BASE_REQUIRE_POP(cnt);
       int32_t ah = h_arr((uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
       g_sp -= cnt;
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = ah;
     } else if (op == JSC_OP_GET_PROP) {
+      BASE_REQUIRE_POP(2u);
       int32_t k = g_stk[--g_sp], o = g_stk[--g_sp];
       int32_t r = h_prop(0, o, k, 0);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_SET_PROP) {
+      BASE_REQUIRE_POP(3u);
       int32_t v = g_stk[--g_sp], k = g_stk[--g_sp], o = g_stk[--g_sp];
       int32_t r = h_prop(1, o, k, v);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_DEL_PROP) {
+      BASE_REQUIRE_POP(2u);
       int32_t k = g_stk[--g_sp], o = g_stk[--g_sp];
       int32_t r = h_prop(2, o, k, 0);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_NEW_REGEX) {
+      BASE_REQUIRE_POP(2u);
       int32_t f = g_stk[--g_sp], p = g_stk[--g_sp];
       int32_t r = h_regex(p, f);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_NEG || op == JSC_OP_POS || op == JSC_OP_NOT || op == JSC_OP_BIT_NOT || op == JSC_OP_TYPEOF || op == JSC_OP_VOID) {
+      BASE_REQUIRE_POP(1u);
       uint32_t ucode = (op == JSC_OP_NEG) ? 0 : (op == JSC_OP_POS) ? 1 : (op == JSC_OP_NOT) ? 2 : (op == JSC_OP_BIT_NOT) ? 3 : (op == JSC_OP_TYPEOF) ? 4 : 5;
       int32_t a = g_stk[--g_sp];
       int32_t r = h_un(ucode, a);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (
       op == JSC_OP_ADD || op == JSC_OP_SUB || op == JSC_OP_MUL || op == JSC_OP_DIV || op == JSC_OP_MOD || op == JSC_OP_POW ||
@@ -563,6 +601,7 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
       op == JSC_OP_LT || op == JSC_OP_LTE || op == JSC_OP_GT || op == JSC_OP_GTE ||
       op == JSC_OP_IN || op == JSC_OP_INSTANCEOF
     ) {
+      BASE_REQUIRE_POP(2u);
       uint32_t bcode =
         (op == JSC_OP_ADD) ? 0 : (op == JSC_OP_SUB) ? 1 : (op == JSC_OP_MUL) ? 2 : (op == JSC_OP_DIV) ? 3 :
         (op == JSC_OP_MOD) ? 4 : (op == JSC_OP_POW) ? 5 : (op == JSC_OP_BIT_AND) ? 6 : (op == JSC_OP_BIT_OR) ? 7 :
@@ -573,28 +612,30 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
       int32_t r = g_stk[--g_sp], l = g_stk[--g_sp];
       int32_t res = h_bin(bcode, l, r);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = res;
     } else if (op == JSC_OP_JMP) {
       int32_t rel = ri32(code + ip); ip += 4 + rel;
     } else if (op == JSC_OP_JMP_FALSE || op == JSC_OP_JMP_TRUE) {
+      BASE_REQUIRE_POP(1u);
       int32_t rel = ri32(code + ip); ip += 4;
       int32_t b = h_truthy(g_stk[--g_sp]);
       if ((op == JSC_OP_JMP_FALSE && !b) || (op == JSC_OP_JMP_TRUE && b)) ip += rel;
     } else if (op == JSC_OP_PUSH_TRY) {
       int32_t rel = ri32(code + ip); ip += 4;
-      ensure_trys();
+      BASE_REQUIRE_TRYS();
       g_trys[g_try_sp].catch_ip = (uint32_t)((int32_t)ip + rel);
       g_trys[g_try_sp].saved_sp = g_sp;
       g_try_sp++;
     } else if (op == JSC_OP_POP_TRY) {
       if (g_try_sp > try_base) g_try_sp--;
     } else if (op == JSC_OP_THROW) {
+      BASE_REQUIRE_POP(1u);
       int32_t ex = g_stk[--g_sp];
       if (g_try_sp > try_base) {
         g_try_sp--;
         g_sp = g_trys[g_try_sp].saved_sp;
-        ensure_stk(1);
+        BASE_REQUIRE_STK(1u);
         g_stk[g_sp++] = ex;
         ip = g_trys[g_try_sp].catch_ip;
         continue;
@@ -604,44 +645,49 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
       g_try_sp = try_base;
       return -1;
     } else if (op == JSC_OP_RET) {
+      BASE_REQUIRE_POP(1u);
       int32_t rv = g_stk[--g_sp];
       g_sp = sp_base;
       g_try_sp = try_base;
       return rv;
     } else if (op == JSC_OP_CALL) {
       uint16_t cnt = ru16(code + ip); ip += 2;
+      BASE_REQUIRE_POP((uint32_t)cnt + 1u);
       int32_t fn_h = g_stk[g_sp - cnt - 1];
       int32_t r = h_call(0, fn_h, 0, (uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
       g_sp -= (cnt + 1);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_CALL_METHOD) {
       uint16_t cnt = ru16(code + ip); ip += 2;
+      BASE_REQUIRE_POP((uint32_t)cnt + 2u);
       int32_t o_h = g_stk[g_sp - cnt - 2];
       int32_t k_h = g_stk[g_sp - cnt - 1];
       int32_t r = h_call(1, o_h, k_h, (uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
       g_sp -= (cnt + 2);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_NEW) {
       uint16_t cnt = ru16(code + ip); ip += 2;
+      BASE_REQUIRE_POP((uint32_t)cnt + 1u);
       int32_t ctor_h = g_stk[g_sp - cnt - 1];
       int32_t r = h_call(2, ctor_h, 0, (uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
       g_sp -= (cnt + 1);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else if (op == JSC_OP_CLOSURE) {
       uint16_t cidx = ru16(code + ip); ip += 2;
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = h_closure(cidx, env_h);
     } else if (op == JSC_OP_FOR_IN_KEYS) {
+      BASE_REQUIRE_POP(1u);
       int32_t o = g_stk[--g_sp];
       int32_t r = h_forin(o);
       CHECK_WERR();
-      ensure_stk(1);
+      BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = r;
     } else {
       g_sp = sp_base;
@@ -651,6 +697,9 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
   }
   g_sp = sp_base;
   g_try_sp = try_base;
+  #undef BASE_REQUIRE_STK
+  #undef BASE_REQUIRE_POP
+  #undef BASE_REQUIRE_TRYS
   return 0;
 }
 `;
@@ -710,6 +759,7 @@ function buildWasmCSource(vmImageBuf, opcodes, rng, options = {}) {
 
   return `
 #include <stdint.h>
+#include <stddef.h>
 
 ${opDefs}
 
@@ -729,15 +779,27 @@ extern unsigned char __heap_base;
 static uintptr_t heap_ptr = 0;
 
 static void *w_alloc(uint32_t sz) {
-  if (heap_ptr == 0) heap_ptr = ((uintptr_t)&__heap_base + 7u) & ~7u;
-  sz = (sz + 7u) & ~7u;
-  uintptr_t cur_bytes = (uintptr_t)__builtin_wasm_memory_size(0) * 65536u;
-  if (heap_ptr + sz > cur_bytes) {
-    uint32_t need = (uint32_t)((heap_ptr + sz - cur_bytes + 65535u) / 65536u);
-    if (__builtin_wasm_memory_grow(0, need) < 0) return 0;
+  if (sz > UINT32_MAX - 7u) return 0;
+  uint64_t aligned = ((uint64_t)sz + 7u) & ~7ull;
+  if (heap_ptr == 0u) {
+    uintptr_t base = (uintptr_t)&__heap_base;
+    if (base > UINTPTR_MAX - 7u) return 0;
+    heap_ptr = (base + 7u) & ~(uintptr_t)7u;
+  }
+  uint64_t end64 = (uint64_t)heap_ptr + aligned;
+  if (end64 > (uint64_t)UINTPTR_MAX) return 0;
+  uint64_t current_bytes = (uint64_t)__builtin_wasm_memory_size(0) * 65536ull;
+  if (end64 > current_bytes) {
+    uint64_t missing = end64 - current_bytes;
+    uint64_t need_pages = (missing + 65535ull) / 65536ull;
+    if (need_pages == 0u || need_pages > UINT32_MAX) return 0;
+    size_t previous_pages = __builtin_wasm_memory_grow(0, (size_t)need_pages);
+    if (previous_pages == (size_t)-1) return 0;
+    current_bytes = (uint64_t)__builtin_wasm_memory_size(0) * 65536ull;
+    if (end64 > current_bytes) return 0;
   }
   void *p = (void *)heap_ptr;
-  heap_ptr += sz;
+  heap_ptr = (uintptr_t)end64;
   return p;
 }
 
@@ -821,23 +883,40 @@ static WTry *g_trys = 0;
 static uint32_t g_trys_cap = 0;
 static uint32_t g_try_sp = 0;
 
-static void ensure_stk(uint32_t need) {
-  if (g_sp + need <= g_stk_cap) return;
-  uint32_t ncap = g_stk_cap ? g_stk_cap * 2u : 512u;
-  while (ncap < g_sp + need) ncap *= 2u;
+static int ensure_stk(uint32_t need) {
+  if (need > UINT32_MAX - g_sp) return -1;
+  uint32_t required = g_sp + need;
+  if (required <= g_stk_cap) return 0;
+  uint32_t ncap = g_stk_cap ? g_stk_cap : 512u;
+  while (ncap < required) {
+    if (ncap > UINT32_MAX / 2u) { ncap = required; break; }
+    ncap *= 2u;
+  }
+  if (ncap > UINT32_MAX / (uint32_t)sizeof(int32_t)) return -1;
   int32_t *nb = (int32_t *)w_alloc(ncap * (uint32_t)sizeof(int32_t));
-  if (g_stk && g_sp > 0) w_memcpy(nb, g_stk, g_sp * (uint32_t)sizeof(int32_t));
+  if (!nb) return -1;
+  if (g_stk && g_sp > 0u) w_memcpy(nb, g_stk, g_sp * (uint32_t)sizeof(int32_t));
   g_stk = nb;
   g_stk_cap = ncap;
+  return 0;
 }
 
-static void ensure_trys(void) {
-  if (g_try_sp + 1u <= g_trys_cap) return;
-  uint32_t ncap = g_trys_cap ? g_trys_cap * 2u : 64u;
+static int ensure_trys(void) {
+  if (g_try_sp == UINT32_MAX) return -1;
+  uint32_t required = g_try_sp + 1u;
+  if (required <= g_trys_cap) return 0;
+  uint32_t ncap = g_trys_cap ? g_trys_cap : 64u;
+  while (ncap < required) {
+    if (ncap > UINT32_MAX / 2u) { ncap = required; break; }
+    ncap *= 2u;
+  }
+  if (ncap > UINT32_MAX / (uint32_t)sizeof(WTry)) return -1;
   WTry *nb = (WTry *)w_alloc(ncap * (uint32_t)sizeof(WTry));
-  if (g_trys && g_try_sp > 0) w_memcpy(nb, g_trys, g_try_sp * (uint32_t)sizeof(WTry));
+  if (!nb) return -1;
+  if (g_trys && g_try_sp > 0u) w_memcpy(nb, g_trys, g_try_sp * (uint32_t)sizeof(WTry));
   g_trys = nb;
   g_trys_cap = ncap;
+  return 0;
 }
 
 static uint16_t ru16(const uint8_t *p) {
@@ -956,7 +1035,11 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
 
   num_funcs = validated_nf;
   off = 16u + 256u + validated_functions_off;
-  funcs = (WFunc *)w_alloc(num_funcs * sizeof(WFunc));
+  if (num_funcs > UINT32_MAX / (uint32_t)sizeof(WFunc)) {
+    w_memset(plain, 0u, len);
+    return 0;
+  }
+  funcs = (WFunc *)w_alloc(num_funcs * (uint32_t)sizeof(WFunc));
   if (num_funcs > 0u && !funcs) {
     w_memset(plain, 0u, len);
     return 0;
@@ -966,6 +1049,10 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
     funcs[i].num_locals = ru16(plain + off); off += 2u;
     uint32_t clen = ru32(plain + off); off += 4u;
     funcs[i].code_len = clen;
+    if (clen > UINT32_MAX - 7u) {
+      w_memset(plain, 0u, len);
+      return 0;
+    }
     funcs[i].code = (uint8_t *)w_alloc(clen ? clen : 1u);
     if (!funcs[i].code) {
       w_memset(plain, 0u, len);
@@ -1045,7 +1132,7 @@ function ${fnName}(_wasmBytes, _hostGlobals, _proofBytes) {
   var _activeEnvStack = [];
   var _consts = [];
   var _err = -1;
-  var _td = new TextDecoder();
+  var _td = new TextDecoder("utf-8", { ignoreBOM: true });
   var _mem = null;
   var _inst = null;
   ${clsTrackDecl}
@@ -1141,14 +1228,25 @@ function ${fnName}(_wasmBytes, _hostGlobals, _proofBytes) {
         return eh;
       },
       ${imp.h_get_slot}: function(envH, d, s) {
-        var e = _vals[envH];
-        while (d-- > 0) e = e.p;
-        return _put(e.sl[s]);
+        try {
+          var e = _vals[envH];
+          while (d-- > 0 && e) e = e.p;
+          if (!e || !e.sl || s >= e.sl.length) throw new Error("E0");
+          return _put(e.sl[s]);
+        } catch (_) {
+          _err = _put(new Error("E0"));
+          return 0;
+        }
       },
       ${imp.h_set_slot}: function(envH, d, s, vH) {
-        var e = _vals[envH];
-        while (d-- > 0) e = e.p;
-        e.sl[s] = _vals[vH];
+        try {
+          var e = _vals[envH];
+          while (d-- > 0 && e) e = e.p;
+          if (!e || !e.sl || s >= e.sl.length) throw new Error("E0");
+          e.sl[s] = _vals[vH];
+        } catch (_) {
+          _err = _put(new Error("E0"));
+        }
       },
       ${imp.h_global}: function(mode, strIdx, vH) {
         try {
@@ -1284,6 +1382,7 @@ function ${fnName}(_wasmBytes, _hostGlobals, _proofBytes) {
       if (rh < 0) {
         var eh = _err;
         _err = -1;
+        if (eh < 0 || eh >= _vals.length) throw new Error("E0");
         throw _vals[eh];
       }
       return _vals[rh];

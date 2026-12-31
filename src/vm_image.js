@@ -10,19 +10,45 @@ const MAX_VM_FUNCTIONS = 0x10000;
  */
 function parseVmImageRuntime(bytes, byteNames) {
   function bad() { throw new Error("E0"); }
+  const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+  const typedArrayGetters = Object.freeze({
+    tag: Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get,
+    buffer: Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer").get,
+    byteOffset: Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset").get,
+    byteLength: Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get,
+  });
   const maxBytes = 64 * 1024 * 1024;
-  if (
-    !bytes ||
-    !bytes.buffer ||
-    typeof bytes.length !== "number" ||
-    bytes.length < 8 ||
-    bytes.length > maxBytes ||
-    !Array.isArray(byteNames) ||
-    byteNames.length !== 256
-  ) bad();
+  if (!Array.isArray(byteNames) || byteNames.length !== 256) bad();
 
-  const view = new DataView(bytes.buffer, bytes.byteOffset || 0, bytes.byteLength);
-  const length = bytes.length;
+  // Read only genuine typed-array dimensions. Caller-defined .length/.buffer
+  // getters and proxies must not influence the parser's allocation bounds.
+  let backing;
+  let byteOffset;
+  let byteLength;
+  let tag;
+  try {
+    tag = typedArrayGetters.tag.call(bytes);
+    backing = typedArrayGetters.buffer.call(bytes);
+    byteOffset = typedArrayGetters.byteOffset.call(bytes);
+    byteLength = typedArrayGetters.byteLength.call(bytes);
+  } catch {
+    bad();
+  }
+  if (tag !== "Uint8Array" || !Number.isSafeInteger(byteLength) ||
+      byteLength < 8 || byteLength > maxBytes) bad();
+
+  // Snapshot before parsing so detached views and concurrent mutation cannot
+  // change record boundaries after the initial bounds check.
+  let stableBytes;
+  try {
+    stableBytes = new Uint8Array(byteLength);
+    stableBytes.set(new Uint8Array(backing, byteOffset, byteLength));
+  } catch {
+    bad();
+  }
+  bytes = stableBytes;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = byteLength;
   let offset = 0;
   function need(count) {
     if (!Number.isSafeInteger(count) || count < 0 || offset > length - count) bad();
@@ -36,7 +62,7 @@ function parseVmImageRuntime(bytes, byteNames) {
   if (constantCount > 0x10000 || constantCount > length - offset) bad();
   const consts = new Array(constantCount);
   const constantRecords = new Array(constantCount);
-  const td = new TextDecoder();
+  const td = new TextDecoder("utf-8", { ignoreBOM: true });
   for (let i = 0; i < constantCount; i++) {
     const tag = ru8();
     let value;
@@ -141,18 +167,17 @@ function parseVmImageRuntime(bytes, byteNames) {
     }
   }
 
-  return { consts, constantRecords, funcs, constantCount, functionCount, functionsOffset };
+  return { consts, constantRecords, funcs, constantCount, functionCount, functionsOffset, byteLength: length };
 }
 
 function parseVmImage(image, opcodes) {
-  const buf = Buffer.isBuffer(image) ? image : Buffer.from(image || []);
   const byteNames = new Array(256);
   const byteToName = opcodes && opcodes.byteToName;
   if (!byteToName || typeof byteToName !== "object") throw new Error("E0");
   for (const byte of Object.keys(byteToName)) byteNames[Number(byte)] = byteToName[byte];
-  const parsed = parseVmImageRuntime(buf, byteNames);
+  const parsed = parseVmImageRuntime(image, byteNames);
   return {
-    byteLength: buf.length,
+    byteLength: parsed.byteLength,
     constantCount: parsed.constantCount,
     functionCount: parsed.functionCount,
     functionsOffset: parsed.functionsOffset,
@@ -161,53 +186,126 @@ function parseVmImage(image, opcodes) {
       index,
       numParams: fn.np,
       numLocals: fn.nl,
-      code: fn.code,
+      code: Buffer.from(fn.code.buffer, fn.code.byteOffset, fn.code.byteLength),
     })),
   };
 }
 
 function serializeVmImage(parsed) {
-  if (!parsed || !Array.isArray(parsed.constants) || !Array.isArray(parsed.functions)) {
-    throw new Error("E0");
+  function invalid() { throw new Error("E0"); }
+  if (!parsed || !Array.isArray(parsed.constants) || !Array.isArray(parsed.functions) ||
+      parsed.constants.length > MAX_VM_CONSTANTS ||
+      parsed.functions.length > MAX_VM_FUNCTIONS) invalid();
+
+  function copyCodeBytes(value) {
+    const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+    const typedArrayGetters = {
+      tag: Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get,
+      buffer: Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer").get,
+      byteOffset: Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset").get,
+      byteLength: Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get,
+    };
+    let tag;
+    let backing;
+    let byteOffset;
+    let byteLength;
+    try {
+      tag = typedArrayGetters.tag.call(value);
+      backing = typedArrayGetters.buffer.call(value);
+      byteOffset = typedArrayGetters.byteOffset.call(value);
+      byteLength = typedArrayGetters.byteLength.call(value);
+    } catch { invalid(); }
+    if (tag !== "Uint8Array" || !Number.isSafeInteger(byteLength) ||
+        byteLength > MAX_VM_IMAGE_BYTES) invalid();
+    try {
+      const view = Buffer.from(backing, byteOffset, byteLength);
+      return Buffer.from(view);
+    } catch { invalid(); }
   }
+
   const parts = [];
+  let totalLength = 8;
   const pushU32 = (value) => {
-    const buf = Buffer.allocUnsafe(4);
-    buf.writeUInt32LE(value >>> 0, 0);
+    const buf = Buffer.alloc(4);
+    buf.writeUInt32LE(value, 0);
     parts.push(buf);
   };
   const pushU16 = (value) => {
-    const buf = Buffer.allocUnsafe(2);
-    buf.writeUInt16LE(value & 0xffff, 0);
+    const buf = Buffer.alloc(2);
+    buf.writeUInt16LE(value, 0);
     parts.push(buf);
   };
 
-  pushU32(parsed.constants.length);
+  const constantParts = [];
   for (const constant of parsed.constants) {
+    if (!constant || typeof constant !== "object" ||
+        !Number.isInteger(constant.tag) || constant.tag < 0 || constant.tag > 6) invalid();
     const tag = constant.tag;
-    parts.push(Buffer.from([tag]));
+    const record = [Buffer.from([tag])];
+    let recordLength = 1;
     if (tag === 4) {
-      const buf = Buffer.allocUnsafe(8);
-      buf.writeDoubleLE(constant.value, 0);
-      parts.push(buf);
+      if (typeof constant.value !== "number") invalid();
+      const value = Buffer.alloc(8);
+      value.writeDoubleLE(constant.value, 0);
+      record.push(value);
+      recordLength += 8;
     } else if (tag === 5 || tag === 6) {
-      const bytes = Buffer.from(String(constant.value), "utf8");
-      pushU32(bytes.length);
-      parts.push(bytes);
-    } else if (tag < 0 || tag > 3) {
-      throw new Error("E0");
-    }
+      if (tag === 5 && typeof constant.value !== "string") invalid();
+      if (tag === 6 && typeof constant.value !== "string" && typeof constant.value !== "bigint") invalid();
+      const text = String(constant.value);
+      if (tag === 6) {
+        try { BigInt(text); } catch { invalid(); }
+      }
+      const byteLength = Buffer.byteLength(text, "utf8");
+      if (byteLength > MAX_VM_IMAGE_BYTES) invalid();
+      totalLength += 4 + byteLength;
+      if (totalLength > MAX_VM_IMAGE_BYTES) invalid();
+      const value = Buffer.from(text, "utf8");
+      const size = Buffer.alloc(4);
+      size.writeUInt32LE(byteLength, 0);
+      record.push(size, value);
+      recordLength += 4 + byteLength;
+    } else if (tag === 0) {
+      if (constant.value !== undefined) invalid();
+    } else if (tag === 1) {
+      if (constant.value !== null) invalid();
+    } else if (tag === 2) {
+      if (constant.value !== false) invalid();
+    } else if (tag === 3 && constant.value !== true) invalid();
+    constantParts.push({ record, length: recordLength });
+    totalLength += tag === 5 || tag === 6 ? 1 : recordLength;
+    if (totalLength > MAX_VM_IMAGE_BYTES) invalid();
   }
 
-  pushU32(parsed.functions.length);
+  const functionParts = [];
   for (const fn of parsed.functions) {
-    const code = Buffer.from(fn.code);
-    pushU16(fn.numParams);
-    pushU16(fn.numLocals);
-    pushU32(code.length);
-    parts.push(code);
+    if (!fn || typeof fn !== "object" ||
+        !Number.isInteger(fn.numParams) || fn.numParams < 0 || fn.numParams > 0xffff ||
+        !Number.isInteger(fn.numLocals) || fn.numLocals < 0 || fn.numLocals > 0xffff ||
+        fn.numParams > fn.numLocals) invalid();
+    const code = copyCodeBytes(fn.code);
+    totalLength += 8 + code.length;
+    if (totalLength > MAX_VM_IMAGE_BYTES) {
+      code.fill(0);
+      invalid();
+    }
+    functionParts.push({ fn, code });
   }
-  return Buffer.concat(parts);
+
+  if (totalLength > MAX_VM_IMAGE_BYTES) {
+    for (const item of functionParts) item.code.fill(0);
+    invalid();
+  }
+  pushU32(parsed.constants.length);
+  for (const item of constantParts) parts.push(...item.record);
+  pushU32(parsed.functions.length);
+  for (const item of functionParts) {
+    pushU16(item.fn.numParams);
+    pushU16(item.fn.numLocals);
+    pushU32(item.code.length);
+    parts.push(item.code);
+  }
+  return Buffer.concat(parts, totalLength);
 }
 
 function buildCImageValidator({ wasm = false } = {}) {

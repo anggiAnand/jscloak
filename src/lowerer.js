@@ -8,6 +8,10 @@ function getIgnoreDeprecationsValue(ts) {
   return major >= 6 ? "6.0" : "5.0";
 }
 
+function normalizeTranspileFileName(filePath) {
+  return String(filePath).replace(/\.mjs$/i, ".js").replace(/\.mts$/i, ".ts");
+}
+
 function detectAsyncGenerators(source, filePath) {
   const ts = getTypeScript();
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
@@ -364,7 +368,7 @@ function extractSelectiveTags(source, filePath) {
 function lowerStandalonePrecheck(source, filePath) {
   const ts = getTypeScript();
   const transpiled = ts.transpileModule(source, {
-    fileName: filePath,
+    fileName: normalizeTranspileFileName(filePath),
     compilerOptions: {
       target: ts.ScriptTarget.ES5,
       module: ts.ModuleKind.CommonJS,
@@ -503,9 +507,20 @@ function rejectObjectLiteralSuper(sourceFile, filePath, relPath, ts) {
 
 function lowerModuleToES5(modRec, options = {}) {
   if (modRec.isJson) {
+    const jsonSource = modRec.source.charCodeAt(0) === 0xFEFF
+      ? modRec.source.slice(1)
+      : modRec.source;
+    try {
+      JSON.parse(jsonSource);
+    } catch (error) {
+      throw new SyntaxError(`Invalid JSON module '${modRec.relPath}': ${error.message}`);
+    }
     return {
       ...modRec,
-      loweredSource: `module.exports = ${modRec.source};`,
+      // An object literal treats '__proto__' specially; JSON.parse creates an
+      // ordinary own data property, matching Node's JSON module loader.
+      // Strip a leading BOM just as Node's CommonJS JSON loader does.
+      loweredSource: `module.exports = JSON.parse(${JSON.stringify(jsonSource)});`,
       hasAsyncGenerator: false,
       vmTagged: new Set(),
       astTagged: new Set(),
@@ -538,7 +553,7 @@ function lowerModuleToES5(modRec, options = {}) {
 
   const origSf = ts.createSourceFile(modRec.filePath, preRewritten, ts.ScriptTarget.Latest, true);
   rejectObjectLiteralSuper(origSf, modRec.filePath, modRec.relPath, ts);
-  let origHasModuleStrict = Boolean(modRec.filePath && modRec.filePath.endsWith(".mjs")) || ts.isExternalModule(origSf);
+  let origHasModuleStrict = Boolean(modRec.filePath && /\.(?:mjs|mts)$/i.test(modRec.filePath)) || ts.isExternalModule(origSf);
   if (!origHasModuleStrict) {
     for (const st of origSf.statements) {
       if (!ts.isExpressionStatement(st)) break;
@@ -552,7 +567,7 @@ function lowerModuleToES5(modRec, options = {}) {
   }
 
   const transpiled = ts.transpileModule(preRewritten, {
-    fileName: modRec.filePath,
+    fileName: normalizeTranspileFileName(modRec.filePath),
     compilerOptions: {
       target: ts.ScriptTarget.ES5,
       module: ts.ModuleKind.CommonJS,

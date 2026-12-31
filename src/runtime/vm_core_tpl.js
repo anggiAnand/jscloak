@@ -66,6 +66,7 @@ static int jsc_trap_${t}(VMExecCtx *ctx) {
   const coreHandlers = `
 #define H_ENSURE(need) do { if (jsc_ensure_stk(ctx, (need)) != 0) return jsc_handle_fail(ctx); } while (0)
 #define H_CHECK(cond) do { if (!(cond)) return jsc_handle_fail(ctx); } while (0)
+#define H_REQUIRE_POP(need) do { if (ctx->sp < (uint32_t)(need)) return jsc_handle_fail(ctx); } while (0)
 
 static int h_CONST(VMExecCtx *ctx) {
   uint16_t idx = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
@@ -85,6 +86,7 @@ static int h_GET_LOC(VMExecCtx *ctx) {
 }
 static int h_SET_LOC(VMExecCtx *ctx) {
   uint16_t slot = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  H_REQUIRE_POP(1u);
   H_CHECK(napi_set_element(ctx->env, ctx->slots_arr, slot, ctx->stk[ctx->sp - 1u]) == napi_ok);
   return 0;
 }
@@ -94,7 +96,9 @@ static int h_GET_UP(VMExecCtx *ctx) {
   EnvFrame *e = ctx->frame;
   while (depth-- > 0u && e) e = e->parent;
   napi_value earr, val;
+  uint32_t slot_count = 0u;
   H_CHECK(e && napi_get_reference_value(ctx->env, e->slots_ref, &earr) == napi_ok);
+  H_CHECK(napi_get_array_length(ctx->env, earr, &slot_count) == napi_ok && slot < slot_count);
   H_CHECK(napi_get_element(ctx->env, earr, slot, &val) == napi_ok);
   H_ENSURE(1u);
   ctx->stk[ctx->sp++] = val;
@@ -103,10 +107,13 @@ static int h_GET_UP(VMExecCtx *ctx) {
 static int h_SET_UP(VMExecCtx *ctx) {
   uint16_t depth = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
   uint16_t slot = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  H_REQUIRE_POP(1u);
   EnvFrame *e = ctx->frame;
   while (depth-- > 0u && e) e = e->parent;
   napi_value earr;
+  uint32_t slot_count = 0u;
   H_CHECK(e && napi_get_reference_value(ctx->env, e->slots_ref, &earr) == napi_ok);
+  H_CHECK(napi_get_array_length(ctx->env, earr, &slot_count) == napi_ok && slot < slot_count);
   H_CHECK(napi_set_element(ctx->env, earr, slot, ctx->stk[ctx->sp - 1u]) == napi_ok);
   return 0;
 }
@@ -125,6 +132,7 @@ static int h_GET_GLOBAL(VMExecCtx *ctx) {
 static int h_SET_GLOBAL(VMExecCtx *ctx) {
   uint16_t idx = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
   uint8_t is_strict = ctx->code[ctx->ip++];
+  H_REQUIRE_POP(1u);
   napi_value name, val = ctx->stk[ctx->sp - 1u];
   H_CHECK(napi_get_element(ctx->env, ctx->consts_arr, idx, &name) == napi_ok);
   napi_value hargs[3] = { name, val, is_strict ? ctx->v_true : ctx->v_false };
@@ -169,9 +177,10 @@ static int h_GET_SELF(VMExecCtx *ctx) {
   ctx->stk[ctx->sp++] = ctx->self_fn ? ctx->self_fn : ctx->v_undef;
   return 0;
 }
-static int h_POP(VMExecCtx *ctx) { ctx->sp--; return 0; }
-static int h_DUP(VMExecCtx *ctx) { H_ENSURE(1u); ctx->stk[ctx->sp] = ctx->stk[ctx->sp - 1u]; ctx->sp++; return 0; }
+static int h_POP(VMExecCtx *ctx) { H_REQUIRE_POP(1u); ctx->sp--; return 0; }
+static int h_DUP(VMExecCtx *ctx) { H_REQUIRE_POP(1u); H_ENSURE(1u); ctx->stk[ctx->sp] = ctx->stk[ctx->sp - 1u]; ctx->sp++; return 0; }
 static int h_DUP2(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   H_ENSURE(2u);
   ctx->stk[ctx->sp] = ctx->stk[ctx->sp - 2u];
   ctx->stk[ctx->sp + 1u] = ctx->stk[ctx->sp - 1u];
@@ -179,6 +188,7 @@ static int h_DUP2(VMExecCtx *ctx) {
   return 0;
 }
 static int h_SWAP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value t = ctx->stk[ctx->sp - 1u];
   ctx->stk[ctx->sp - 1u] = ctx->stk[ctx->sp - 2u];
   ctx->stk[ctx->sp - 2u] = t;
@@ -193,6 +203,7 @@ static int h_NEW_OBJ(VMExecCtx *ctx) {
 }
 static int h_NEW_ARR(VMExecCtx *ctx) {
   uint16_t cnt = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  H_REQUIRE_POP(cnt);
   napi_value arr;
   H_CHECK(napi_create_array_with_length(ctx->env, cnt, &arr) == napi_ok);
   for (uint16_t i = 0; i < cnt; i++) {
@@ -204,6 +215,7 @@ static int h_NEW_ARR(VMExecCtx *ctx) {
   return 0;
 }
 static int h_GET_PROP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value key = ctx->stk[--ctx->sp];
   napi_value obj = ctx->stk[--ctx->sp];
   napi_value val;
@@ -213,6 +225,7 @@ static int h_GET_PROP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_SET_PROP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(3u);
   napi_value val = ctx->stk[--ctx->sp];
   napi_value key = ctx->stk[--ctx->sp];
   napi_value obj = ctx->stk[--ctx->sp];
@@ -222,6 +235,7 @@ static int h_SET_PROP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_DEL_PROP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value key = ctx->stk[--ctx->sp];
   napi_value obj = ctx->stk[--ctx->sp];
   bool ok = false;
@@ -231,6 +245,7 @@ static int h_DEL_PROP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_NEW_REGEX(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value fl = ctx->stk[--ctx->sp];
   napi_value pt = ctx->stk[--ctx->sp];
   napi_value hargs[2] = { pt, fl };
@@ -241,6 +256,7 @@ static int h_NEW_REGEX(VMExecCtx *ctx) {
   return 0;
 }
 static int h_NEG(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value a = ctx->stk[--ctx->sp];
   napi_valuetype ta;
   napi_typeof(ctx->env, a, &ta);
@@ -257,6 +273,7 @@ static int h_NEG(VMExecCtx *ctx) {
   return 0;
 }
 static int h_POS(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value a = ctx->stk[--ctx->sp];
   napi_valuetype ta;
   napi_typeof(ctx->env, a, &ta);
@@ -270,6 +287,7 @@ static int h_POS(VMExecCtx *ctx) {
   return 0;
 }
 static int h_NOT(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value a = ctx->stk[--ctx->sp], bval;
   H_CHECK(napi_coerce_to_bool(ctx->env, a, &bval) == napi_ok);
   bool bv = false; napi_get_value_bool(ctx->env, bval, &bv);
@@ -277,6 +295,7 @@ static int h_NOT(VMExecCtx *ctx) {
   return 0;
 }
 static int h_BIT_NOT(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value a = ctx->stk[--ctx->sp];
   napi_valuetype ta;
   napi_typeof(ctx->env, a, &ta);
@@ -293,6 +312,7 @@ static int h_BIT_NOT(VMExecCtx *ctx) {
   return 0;
 }
 static int h_TYPEOF(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value a = ctx->stk[--ctx->sp];
   napi_value res = call_helper(ctx->vm, 13u, 1u, &a);
   H_CHECK(res != NULL);
@@ -300,12 +320,14 @@ static int h_TYPEOF(VMExecCtx *ctx) {
   return 0;
 }
 static int h_VOID(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   ctx->sp--;
   H_ENSURE(1u);
   ctx->stk[ctx->sp++] = ctx->v_undef;
   return 0;
 }
 static int h_ADD(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   napi_valuetype tl, tr;
   napi_typeof(ctx->env, l, &tl); napi_typeof(ctx->env, r, &tr);
@@ -323,6 +345,7 @@ static int h_ADD(VMExecCtx *ctx) {
   return 0;
 }
 static int h_ARITH(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   uint8_t op = ctx->cur_op;
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   napi_valuetype tl, tr;
@@ -347,6 +370,7 @@ static int h_ARITH(VMExecCtx *ctx) {
   return 0;
 }
 static int h_BITOP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   uint8_t op = ctx->cur_op;
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   napi_valuetype tl, tr;
@@ -378,6 +402,7 @@ static int h_BITOP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_EQOP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   napi_value hargs[2] = { l, r };
   napi_value res = call_helper(ctx->vm, 1u, 2u, hargs);
@@ -390,6 +415,7 @@ static int h_EQOP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_SEQOP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   bool eq = false;
   H_CHECK(napi_strict_equals(ctx->env, l, r, &eq) == napi_ok);
@@ -398,6 +424,7 @@ static int h_SEQOP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_RELOP(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   uint8_t op = ctx->cur_op;
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   napi_valuetype tl, tr;
@@ -421,6 +448,7 @@ static int h_RELOP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_IN(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   napi_value hargs[2] = { l, r };
   napi_value res = call_helper(ctx->vm, 4u, 2u, hargs);
@@ -429,6 +457,7 @@ static int h_IN(VMExecCtx *ctx) {
   return 0;
 }
 static int h_INSTANCEOF(VMExecCtx *ctx) {
+  H_REQUIRE_POP(2u);
   napi_value r = ctx->stk[--ctx->sp], l = ctx->stk[--ctx->sp];
   bool inst = false;
   H_CHECK(napi_instanceof(ctx->env, l, r, &inst) == napi_ok);
@@ -440,6 +469,7 @@ static int h_JMP(VMExecCtx *ctx) {
   return 0;
 }
 static int h_JMP_COND(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   int32_t rel = read_i32(ctx->code + ctx->ip); ctx->ip += 4;
   napi_value a = ctx->stk[--ctx->sp], bval;
   H_CHECK(napi_coerce_to_bool(ctx->env, a, &bval) == napi_ok);
@@ -451,9 +481,8 @@ static int h_JMP_COND(VMExecCtx *ctx) {
 }
 static int h_PUSH_TRY(VMExecCtx *ctx) {
   int32_t rel = read_i32(ctx->code + ctx->ip); ctx->ip += 4;
-  if (ctx->try_sp >= ctx->try_cap) {
-    ctx->try_cap *= 2u;
-    ctx->try_stk = (TryEntry *)realloc(ctx->try_stk, ctx->try_cap * sizeof(TryEntry));
+  if (jsc_reserve_try_stack(&ctx->try_stk, &ctx->try_cap, ctx->try_sp, 1u) != 0) {
+    return jsc_handle_fail(ctx);
   }
   ctx->try_stk[ctx->try_sp].catch_ip = (uint32_t)((int32_t)ctx->ip + rel);
   ctx->try_stk[ctx->try_sp].saved_sp = ctx->sp;
@@ -465,6 +494,7 @@ static int h_POP_TRY(VMExecCtx *ctx) {
   return 0;
 }
 static int h_THROW(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value ex = ctx->stk[--ctx->sp];
   if (ctx->try_sp > 0u) {
     ctx->try_sp--;
@@ -479,11 +509,13 @@ static int h_THROW(VMExecCtx *ctx) {
   return 2;
 }
 static int h_RET(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   ctx->ret_val = ctx->stk[--ctx->sp];
   return 1;
 }
 static int h_CALL(VMExecCtx *ctx) {
   uint16_t call_argc = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  H_REQUIRE_POP((uint32_t)call_argc + 1u);
   napi_value *cargs = call_argc > 0u ? &ctx->stk[ctx->sp - call_argc] : NULL;
   napi_value callee = ctx->stk[ctx->sp - call_argc - 1u];
   napi_value res;
@@ -496,6 +528,7 @@ static int h_CALL(VMExecCtx *ctx) {
 }
 static int h_CALL_METHOD(VMExecCtx *ctx) {
   uint16_t call_argc = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  H_REQUIRE_POP((uint32_t)call_argc + 2u);
   napi_value *cargs = call_argc > 0u ? &ctx->stk[ctx->sp - call_argc] : NULL;
   napi_value key = ctx->stk[ctx->sp - call_argc - 1u];
   napi_value obj = ctx->stk[ctx->sp - call_argc - 2u];
@@ -512,6 +545,7 @@ static int h_CALL_METHOD(VMExecCtx *ctx) {
 }
 static int h_NEW(VMExecCtx *ctx) {
   uint16_t call_argc = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  H_REQUIRE_POP((uint32_t)call_argc + 1u);
   napi_value *cargs = call_argc > 0u ? &ctx->stk[ctx->sp - call_argc] : NULL;
   napi_value ctor = ctx->stk[ctx->sp - call_argc - 1u];
   napi_value res;
@@ -533,12 +567,14 @@ static int h_CLOSURE(VMExecCtx *ctx) {
   return 0;
 }
 static int h_FOR_IN_KEYS(VMExecCtx *ctx) {
+  H_REQUIRE_POP(1u);
   napi_value o = ctx->stk[--ctx->sp];
   napi_value res = call_helper(ctx->vm, 7u, 1u, &o);
   H_CHECK(res != NULL);
   ctx->stk[ctx->sp++] = res;
   return 0;
 }
+#undef H_REQUIRE_POP
 `;
 
   const opHandlerName = (opName) => {
@@ -710,6 +746,7 @@ static napi_value vm_exec(
     free(stk);
     free(try_stk);
     env_frame_release(vm, frame, !vm->tearing_down);
+    napi_throw_error(env, NULL, "E0");
     return NULL;
   }
 
@@ -829,15 +866,11 @@ static napi_value vm_exec(
     free(stk);
     free(try_stk);
     env_frame_release(vm, frame, !vm->tearing_down);
+    napi_throw_error(env, NULL, "E0");
     return NULL;
   }
 
-  #define ENSURE_STK(need) do { \\
-    if (sp + (need) > stk_cap) { \\
-      stk_cap = (sp + (need)) * 2; \\
-      stk = (napi_value *)realloc(stk, stk_cap * sizeof(napi_value)); \\
-    } \\
-  } while (0)
+  #define ENSURE_STK(need) do { if (jsc_reserve_napi_stack(&stk, &stk_cap, sp, (uint32_t)(need)) != 0) { napi_throw_error(env, NULL, "E0"); ret_val = NULL; goto done; } } while (0)
 
   #define CHECK_OR_UNWIND(cond_expr) do { \\
     if (!(cond_expr)) { \\
@@ -866,6 +899,7 @@ static napi_value vm_exec(
       goto done; \\
     } \\
   } while (0)
+  #define REQUIRE_POP(need) CHECK_OR_UNWIND(sp >= (uint32_t)(need))
 
   napi_value ret_val = v_undef;
   uint32_t ip = 0;
@@ -895,6 +929,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_SET_LOC: {
         uint16_t slot = read_u16(code + ip); ip += 2;
+        REQUIRE_POP(1u);
         CHECK_OR_UNWIND(napi_set_element(env, slots_arr, slot, stk[sp - 1]) == napi_ok);
         break;
       }
@@ -904,7 +939,9 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         EnvFrame *e = frame;
         while (depth-- > 0 && e) e = e->parent;
         napi_value earr, val;
+        uint32_t slot_count = 0u;
         CHECK_OR_UNWIND(e && napi_get_reference_value(env, e->slots_ref, &earr) == napi_ok);
+        CHECK_OR_UNWIND(napi_get_array_length(env, earr, &slot_count) == napi_ok && slot < slot_count);
         CHECK_OR_UNWIND(napi_get_element(env, earr, slot, &val) == napi_ok);
         ENSURE_STK(1);
         stk[sp++] = val;
@@ -913,10 +950,13 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       case JSC_OP_SET_UP: {
         uint16_t depth = read_u16(code + ip); ip += 2;
         uint16_t slot = read_u16(code + ip); ip += 2;
+        REQUIRE_POP(1u);
         EnvFrame *e = frame;
         while (depth-- > 0 && e) e = e->parent;
         napi_value earr;
+        uint32_t slot_count = 0u;
         CHECK_OR_UNWIND(e && napi_get_reference_value(env, e->slots_ref, &earr) == napi_ok);
+        CHECK_OR_UNWIND(napi_get_array_length(env, earr, &slot_count) == napi_ok && slot < slot_count);
         CHECK_OR_UNWIND(napi_set_element(env, earr, slot, stk[sp - 1]) == napi_ok);
         break;
       }
@@ -935,6 +975,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       case JSC_OP_SET_GLOBAL: {
         uint16_t idx = read_u16(code + ip); ip += 2;
         uint8_t is_strict = code[ip++];
+        REQUIRE_POP(1u);
         napi_value name, val = stk[sp - 1];
         CHECK_OR_UNWIND(napi_get_element(env, consts_arr, idx, &name) == napi_ok);
         napi_value hargs[3] = { name, val, is_strict ? v_true : v_false };
@@ -979,9 +1020,10 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         stk[sp++] = self_fn ? self_fn : v_undef;
         break;
       }
-      case JSC_OP_POP: { sp--; break; }
-      case JSC_OP_DUP: { ENSURE_STK(1); stk[sp] = stk[sp - 1]; sp++; break; }
+      case JSC_OP_POP: { REQUIRE_POP(1u); sp--; break; }
+      case JSC_OP_DUP: { REQUIRE_POP(1u); ENSURE_STK(1); stk[sp] = stk[sp - 1]; sp++; break; }
       case JSC_OP_DUP2: {
+        REQUIRE_POP(2u);
         ENSURE_STK(2);
         stk[sp] = stk[sp - 2];
         stk[sp + 1] = stk[sp - 1];
@@ -989,6 +1031,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_SWAP: {
+        REQUIRE_POP(2u);
         napi_value t = stk[sp - 1];
         stk[sp - 1] = stk[sp - 2];
         stk[sp - 2] = t;
@@ -1003,6 +1046,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_NEW_ARR: {
         uint16_t cnt = read_u16(code + ip); ip += 2;
+        REQUIRE_POP(cnt);
         napi_value arr;
         CHECK_OR_UNWIND(napi_create_array_with_length(env, cnt, &arr) == napi_ok);
         for (uint16_t i = 0; i < cnt; i++) {
@@ -1014,6 +1058,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_GET_PROP: {
+        REQUIRE_POP(2u);
         napi_value key = stk[--sp];
         napi_value obj = stk[--sp];
         napi_value val;
@@ -1023,6 +1068,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_SET_PROP: {
+        REQUIRE_POP(3u);
         napi_value val = stk[--sp];
         napi_value key = stk[--sp];
         napi_value obj = stk[--sp];
@@ -1032,6 +1078,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_DEL_PROP: {
+        REQUIRE_POP(2u);
         napi_value key = stk[--sp];
         napi_value obj = stk[--sp];
         bool ok = false;
@@ -1041,6 +1088,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_NEW_REGEX: {
+        REQUIRE_POP(2u);
         napi_value fl = stk[--sp];
         napi_value pt = stk[--sp];
         napi_value hargs[2] = { pt, fl };
@@ -1051,6 +1099,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_NEG: {
+        REQUIRE_POP(1u);
         napi_value a = stk[--sp];
         napi_valuetype ta;
         napi_typeof(env, a, &ta);
@@ -1067,6 +1116,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_POS: {
+        REQUIRE_POP(1u);
         napi_value a = stk[--sp];
         napi_valuetype ta;
         napi_typeof(env, a, &ta);
@@ -1080,6 +1130,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_NOT: {
+        REQUIRE_POP(1u);
         napi_value a = stk[--sp], bval;
         CHECK_OR_UNWIND(napi_coerce_to_bool(env, a, &bval) == napi_ok);
         bool bv = false; napi_get_value_bool(env, bval, &bv);
@@ -1087,6 +1138,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_BIT_NOT: {
+        REQUIRE_POP(1u);
         napi_value a = stk[--sp];
         napi_valuetype ta;
         napi_typeof(env, a, &ta);
@@ -1103,6 +1155,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_TYPEOF: {
+        REQUIRE_POP(1u);
         napi_value a = stk[--sp];
         napi_value res = call_helper(vm, 13, 1, &a);
         CHECK_OR_UNWIND(res != NULL);
@@ -1110,12 +1163,14 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_VOID: {
+        REQUIRE_POP(1u);
         sp--;
         ENSURE_STK(1);
         stk[sp++] = v_undef;
         break;
       }
       case JSC_OP_ADD: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         napi_valuetype tl, tr;
         napi_typeof(env, l, &tl); napi_typeof(env, r, &tr);
@@ -1133,6 +1188,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_SUB: case JSC_OP_MUL: case JSC_OP_DIV: case JSC_OP_MOD: case JSC_OP_POW: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         napi_valuetype tl, tr;
         napi_typeof(env, l, &tl); napi_typeof(env, r, &tr);
@@ -1157,6 +1213,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_BIT_AND: case JSC_OP_BIT_OR: case JSC_OP_BIT_XOR:
       case JSC_OP_SHL: case JSC_OP_SHR: case JSC_OP_USHR: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         napi_valuetype tl, tr;
         napi_typeof(env, l, &tl); napi_typeof(env, r, &tr);
@@ -1187,6 +1244,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_EQ: case JSC_OP_NEQ: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         napi_value hargs[2] = { l, r };
         napi_value res = call_helper(vm, 1, 2, hargs);
@@ -1199,6 +1257,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_SEQ: case JSC_OP_SNEQ: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         bool eq = false;
         CHECK_OR_UNWIND(napi_strict_equals(env, l, r, &eq) == napi_ok);
@@ -1207,6 +1266,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_LT: case JSC_OP_LTE: case JSC_OP_GT: case JSC_OP_GTE: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         napi_valuetype tl, tr;
         napi_typeof(env, l, &tl); napi_typeof(env, r, &tr);
@@ -1229,6 +1289,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_IN: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         napi_value hargs[2] = { l, r };
         napi_value res = call_helper(vm, 4, 2, hargs);
@@ -1237,6 +1298,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_INSTANCEOF: {
+        REQUIRE_POP(2u);
         napi_value r = stk[--sp], l = stk[--sp];
         bool inst = false;
         CHECK_OR_UNWIND(napi_instanceof(env, l, r, &inst) == napi_ok);
@@ -1248,6 +1310,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_JMP_FALSE: case JSC_OP_JMP_TRUE: {
+        REQUIRE_POP(1u);
         int32_t rel = read_i32(code + ip); ip += 4;
         napi_value a = stk[--sp], bval;
         CHECK_OR_UNWIND(napi_coerce_to_bool(env, a, &bval) == napi_ok);
@@ -1257,9 +1320,10 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_PUSH_TRY: {
         int32_t rel = read_i32(code + ip); ip += 4;
-        if (try_sp >= try_cap) {
-          try_cap *= 2;
-          try_stk = (TryEntry *)realloc(try_stk, try_cap * sizeof(TryEntry));
+        if (jsc_reserve_try_stack(&try_stk, &try_cap, try_sp, 1u) != 0) {
+          napi_throw_error(env, NULL, "E0");
+          ret_val = NULL;
+          goto done;
         }
         try_stk[try_sp].catch_ip = (uint32_t)((int32_t)ip + rel);
         try_stk[try_sp].saved_sp = sp;
@@ -1271,6 +1335,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_THROW: {
+        REQUIRE_POP(1u);
         napi_value ex = stk[--sp];
         if (try_sp > 0) {
           try_sp--;
@@ -1285,11 +1350,13 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         goto done;
       }
       case JSC_OP_RET: {
+        REQUIRE_POP(1u);
         ret_val = stk[--sp];
         goto done;
       }
       case JSC_OP_CALL: {
         uint16_t call_argc = read_u16(code + ip); ip += 2;
+        REQUIRE_POP((uint32_t)call_argc + 1u);
         napi_value *cargs = call_argc > 0 ? &stk[sp - call_argc] : NULL;
         napi_value callee = stk[sp - call_argc - 1];
         napi_value res;
@@ -1302,6 +1369,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_CALL_METHOD: {
         uint16_t call_argc = read_u16(code + ip); ip += 2;
+        REQUIRE_POP((uint32_t)call_argc + 2u);
         napi_value *cargs = call_argc > 0 ? &stk[sp - call_argc] : NULL;
         napi_value key = stk[sp - call_argc - 1];
         napi_value obj = stk[sp - call_argc - 2];
@@ -1318,6 +1386,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
       }
       case JSC_OP_NEW: {
         uint16_t call_argc = read_u16(code + ip); ip += 2;
+        REQUIRE_POP((uint32_t)call_argc + 1u);
         napi_value *cargs = call_argc > 0 ? &stk[sp - call_argc] : NULL;
         napi_value ctor = stk[sp - call_argc - 1];
         napi_value res;
@@ -1337,6 +1406,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         break;
       }
       case JSC_OP_FOR_IN_KEYS: {
+        REQUIRE_POP(1u);
         napi_value o = stk[--sp];
         napi_value res = call_helper(vm, 7, 1, &o);
         CHECK_OR_UNWIND(res != NULL);
@@ -1352,6 +1422,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
   }
 
 done:
+  #undef REQUIRE_POP
   free(stk);
   free(try_stk);
   env_frame_release(vm, frame, !vm->tearing_down);
@@ -1694,7 +1765,18 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
       napi_create_string_utf8(env, (const char *)(plain + off), slen, &sval);
       off += slen;
       napi_value bres = call_helper(vm, 28u, 1u, &sval);
-      cv = bres ? bres : v_undef;
+      if (!bres) {
+        bool pending = false;
+        napi_is_exception_pending(env, &pending);
+        if (pending) {
+          napi_value ignored = NULL;
+          napi_get_and_clear_last_exception(env, &ignored);
+        }
+        jsc_memzero(plain, (size_t)sizeof(JSC_BLOB));
+        free(plain);
+        return 0;
+      }
+      cv = bres;
     } else {
       uint32_t slen = read_u32(plain + off); off += 4u;
       napi_create_string_utf8(env, (const char *)(plain + off), slen, &cv);
@@ -1917,14 +1999,50 @@ static napi_value call_helper(VMState *vm, uint32_t idx, size_t argc, const napi
   return res;
 }
 
-static int jsc_ensure_stk(VMExecCtx *ctx, uint32_t need) {
-  if (ctx->sp + need <= ctx->stk_cap) return 0;
-  uint32_t ncap = (ctx->sp + need) * 2u;
-  napi_value *nb = (napi_value *)realloc(ctx->stk, ncap * sizeof(napi_value));
-  if (!nb) return -1;
-  ctx->stk = nb;
-  ctx->stk_cap = ncap;
+static int jsc_next_capacity(uint32_t current, uint32_t used, uint32_t need,
+                             size_t element_size, uint32_t *next) {
+  if (!next || need > UINT32_MAX - used || element_size == 0u) return -1;
+  uint32_t required = used + need;
+  if (required <= current) { *next = current; return 0; }
+  uint32_t capacity = current ? current : 16u;
+  while (capacity < required) {
+    if (capacity > UINT32_MAX / 2u) { capacity = required; break; }
+    capacity *= 2u;
+  }
+  if ((size_t)capacity > SIZE_MAX / element_size) return -1;
+  *next = capacity;
   return 0;
+}
+
+static int jsc_reserve_napi_stack(napi_value **stack, uint32_t *capacity,
+                                  uint32_t used, uint32_t need) {
+  uint32_t next = 0u;
+  if (!stack || !capacity || jsc_next_capacity(*capacity, used, need,
+      sizeof(napi_value), &next) != 0) return -1;
+  if (next == *capacity) return 0;
+  napi_value *replacement = (napi_value *)realloc(*stack, (size_t)next * sizeof(napi_value));
+  if (!replacement) return -1;
+  *stack = replacement;
+  *capacity = next;
+  return 0;
+}
+
+static int jsc_reserve_try_stack(TryEntry **stack, uint32_t *capacity,
+                                 uint32_t used, uint32_t need) {
+  uint32_t next = 0u;
+  if (!stack || !capacity || jsc_next_capacity(*capacity, used, need,
+      sizeof(TryEntry), &next) != 0) return -1;
+  if (next == *capacity) return 0;
+  TryEntry *replacement = (TryEntry *)realloc(*stack, (size_t)next * sizeof(TryEntry));
+  if (!replacement) return -1;
+  *stack = replacement;
+  *capacity = next;
+  return 0;
+}
+
+static int jsc_ensure_stk(VMExecCtx *ctx, uint32_t need) {
+  if (!ctx) return -1;
+  return jsc_reserve_napi_stack(&ctx->stk, &ctx->stk_cap, ctx->sp, need);
 }
 
 static int jsc_handle_fail(VMExecCtx *ctx) {
@@ -1944,6 +2062,7 @@ static int jsc_handle_fail(VMExecCtx *ctx) {
       ctx->try_sp--;
       ctx->sp = ctx->try_stk[ctx->try_sp].saved_sp;
       if (jsc_ensure_stk(ctx, 1u) != 0) {
+        napi_throw(env, _ex);
         ctx->ret_val = NULL;
         return 2;
       }
@@ -1952,6 +2071,8 @@ static int jsc_handle_fail(VMExecCtx *ctx) {
       return 0;
     }
     napi_throw(env, _ex);
+  } else {
+    napi_throw_error(env, NULL, "E0");
   }
   ctx->ret_val = NULL;
   return 2;
@@ -2115,15 +2236,32 @@ static napi_value vm_exec_guarded(
 
 static napi_value vm_closure_cb(napi_env env, napi_callback_info info) {
   size_t argc = 0;
-  napi_get_cb_info(env, info, &argc, NULL, NULL, NULL);
-  napi_value *argv = argc > 0 ? (napi_value *)malloc(argc * sizeof(napi_value)) : NULL;
+  if (napi_get_cb_info(env, info, &argc, NULL, NULL, NULL) != napi_ok) return NULL;
+  if (argc > 65536u || argc > SIZE_MAX / sizeof(napi_value)) {
+    napi_throw_range_error(env, NULL, "Too many VM closure arguments");
+    return NULL;
+  }
+  napi_value *argv = argc > 0u ? (napi_value *)malloc(argc * sizeof(napi_value)) : NULL;
+  if (argc > 0u && !argv) {
+    napi_throw_error(env, NULL, "E0");
+    return NULL;
+  }
   napi_value this_arg, new_target;
   void *data = NULL;
-  napi_get_cb_info(env, info, &argc, argv, &this_arg, &data);
-  napi_get_new_target(env, info, &new_target);
+  if (napi_get_cb_info(env, info, &argc, argv, &this_arg, &data) != napi_ok) {
+    free(argv);
+    return NULL;
+  }
+  if (napi_get_new_target(env, info, &new_target) != napi_ok) {
+    free(argv);
+    return NULL;
+  }
 
   ClosureCtx *cctx = (ClosureCtx *)data;
-  if (!cctx || cctx->disposed || !cctx->vm || cctx->vm->tearing_down) return NULL;
+  if (!cctx || cctx->disposed || !cctx->vm || cctx->vm->tearing_down) {
+    free(argv);
+    return NULL;
+  }
   VMState *vm = cctx->vm;
   napi_value sentinel = NULL, this_slot = NULL;
   bool is_sent = false;
@@ -2171,21 +2309,37 @@ static napi_value vm_entry_call(napi_env env, napi_callback_info info) {
   napi_value this_val = argc >= 2 ? args[1] : NULL;
   napi_value ctx_val = argc >= 4 ? args[3] : NULL;
 
-  size_t call_argc = 0;
+  size_t call_argc = 0u;
   napi_value *call_argv = NULL;
   if (argc >= 3) {
     napi_valuetype t = napi_undefined;
-    napi_typeof(env, args[2], &t);
+    if (napi_typeof(env, args[2], &t) != napi_ok) return NULL;
     if (t == napi_object) {
       napi_value len_val;
-      if (napi_get_named_property(env, args[2], "length", &len_val) == napi_ok) {
-        uint32_t len = 0;
-        napi_get_value_uint32(env, len_val, &len);
-        call_argc = len;
-        if (len > 0) {
-          call_argv = (napi_value *)malloc(len * sizeof(napi_value));
-          for (uint32_t i = 0; i < len; i++) {
-            napi_get_element(env, args[2], i, &call_argv[i]);
+      if (napi_get_named_property(env, args[2], "length", &len_val) != napi_ok) return NULL;
+      double length_number = 0.0;
+      if (napi_get_value_double(env, len_val, &length_number) != napi_ok ||
+          !(length_number >= 0.0 && length_number <= 65536.0) ||
+          length_number != (double)(uint32_t)length_number) {
+        napi_throw_range_error(env, NULL, "VM entry argument length is outside policy");
+        return NULL;
+      }
+      uint32_t len = (uint32_t)length_number;
+      call_argc = (size_t)len;
+      if (len > 0u) {
+        if ((size_t)len > SIZE_MAX / sizeof(napi_value)) {
+          napi_throw_range_error(env, NULL, "VM entry argument allocation overflow");
+          return NULL;
+        }
+        call_argv = (napi_value *)malloc((size_t)len * sizeof(napi_value));
+        if (!call_argv) {
+          napi_throw_error(env, NULL, "E0");
+          return NULL;
+        }
+        for (uint32_t i = 0u; i < len; i++) {
+          if (napi_get_element(env, args[2], i, &call_argv[i]) != napi_ok) {
+            free(call_argv);
+            return NULL;
           }
         }
       }
@@ -2353,13 +2507,24 @@ static napi_value vm_init_call(napi_env env, napi_callback_info info) {
 
 NAPI_MODULE_INIT() {
   VMState *vm = (VMState *)calloc(1, sizeof(VMState));
+  if (!vm) {
+    napi_throw_error(env, NULL, "E0");
+    return NULL;
+  }
   vm->env = env;
   vm->state_refs = 1u;
   vm->next_gen = 1u;
   vm->init_state = JSC_INIT_UNINIT;
-  napi_add_env_cleanup_hook(env, vm_cleanup, vm);
-  napi_value init_fn;
-  napi_create_function(env, NULL, 0, vm_init_call, vm, &init_fn);
+  napi_value init_fn = NULL;
+  if (napi_create_function(env, NULL, 0, vm_init_call, vm, &init_fn) != napi_ok) {
+    free(vm);
+    return NULL;
+  }
+  if (napi_add_env_cleanup_hook(env, vm_cleanup, vm) != napi_ok) {
+    free(vm);
+    napi_throw_error(env, NULL, "E0");
+    return NULL;
+  }
   return init_fn;
 }
 `;

@@ -13,6 +13,15 @@ import "./vm-conformance/phase5.test.cjs";
 import "./vm-conformance/phase6.test.cjs";
 import "./vm-conformance/phase7.test.cjs";
 import "./vm-conformance/phase8.test.cjs";
+import "./crypto/phase3-4.test.cjs";
+import "./crypto/phase5-loader.test.cjs";
+import "./crypto/phase6-eligibility.test.cjs";
+import "./crypto/phase7-runtime-integration.test.cjs";
+import "./crypto/phase7-hardening.test.cjs";
+import "./crypto/phase8-intermediate.test.cjs";
+import "./crypto/phase8-credential-ux.test.cjs";
+import "./crypto/phase9-security.test.cjs";
+import "./crypto/m1-zeroization.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -934,7 +943,7 @@ test("encrypted h_src, stripped diagnostics, and randomized .wasm import names",
   }
 });
 
-test("key-derived decryption (--key / --precheck) and anti-tamper across all tiers", () => {
+test("legacy proof-derived decryption (--legacy-key-proof / --precheck) and anti-tamper across all tiers", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "app.js");
@@ -954,16 +963,15 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
       src,
       "-o",
       outHybrid,
-      "--key",
-      "MY_SECRET_PASS_42",
-      "--key-env",
+      "--legacy-key-proof",
+      "--legacy-key-env",
       "MY_APP_KEY",
       "--precheck",
       pcFile,
       "--precheck-expected",
       "PC_MATCH_99",
       "-q",
-    ]);
+    ], { env: { JSCLOAK_BUILD_LEGACY_KEY: "MY_SECRET_PASS_42" } });
     assert.equal(bHyb.status, 0, bHyb.stderr + bHyb.stdout);
 
     const bNat = runNode([
@@ -975,16 +983,15 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
       "--vm-hardening",
       "intense",
       "--anti-debug",
-      "--key",
-      "MY_SECRET_PASS_42",
-      "--key-env",
+      "--legacy-key-proof",
+      "--legacy-key-env",
       "MY_APP_KEY",
       "--precheck",
       pcFile,
       "--precheck-expected",
       "PC_MATCH_99",
       "-q",
-    ]);
+    ], { env: { JSCLOAK_BUILD_LEGACY_KEY: "MY_SECRET_PASS_42" } });
     assert.equal(bNat.status, 0, bNat.stderr + bNat.stdout);
 
     for (const bundleFile of [outHybrid, outNative]) {
@@ -1051,7 +1058,7 @@ test("key-derived decryption (--key / --precheck) and anti-tamper across all tie
   }
 });
 
-test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --selective + --key, deep recursion, and standalone .node init", async () => {
+test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --selective + --legacy-key-proof, deep recursion, and standalone .node init", async () => {
   const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
   const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
   const { compileNativeNodeAddon } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
@@ -1180,7 +1187,7 @@ console.log("GATE_NUM:" + runApp(21));
     const badGate = runNode([inlOut], { env: { ...process.env, GATE_VAL: "stop" } });
     assert.notEqual(badGate.status, 0, "Failing inline @cloak-precheck must abort bundle");
 
-    // 4. --selective + --key + --vm-hardening intense parity + wrong-key failure
+    // 4. --selective + --legacy-key-proof + --vm-hardening intense parity + wrong-key failure
     const selSrc = path.join(dir, "selk.js");
     const selOut = path.join(dir, "selk_out.js");
     fs.writeFileSync(
@@ -1201,21 +1208,20 @@ console.log(plainWrap(9));
       "--selective",
       "--vm-hardening",
       "intense",
-      "--key",
-      "SEL_PASS_7",
+      "--legacy-key-proof",
       "-q",
-    ]);
+    ], { env: { JSCLOAK_BUILD_LEGACY_KEY: "SEL_PASS_7" } });
     assert.equal(bSel.status, 0, bSel.stderr + bSel.stdout);
 
     for (const extra of [{}, { JSCLOAK_FORCE_WASM: "1" }]) {
       const okSel = runNode([selOut], {
-        env: { ...process.env, JSCLOAK_KEY: "SEL_PASS_7", ...extra },
+        env: { ...process.env, JSCLOAK_LEGACY_KEY: "SEL_PASS_7", ...extra },
       });
       assert.equal(okSel.status, 0, okSel.stderr);
       assert.equal(okSel.stdout.trim(), "SEL:38");
 
       const badSel = runNode([selOut], {
-        env: { ...process.env, JSCLOAK_KEY: "BAD", ...extra },
+        env: { ...process.env, JSCLOAK_LEGACY_KEY: "BAD", ...extra },
       });
       assert.notEqual(badSel.status, 0);
     }
@@ -1287,6 +1293,23 @@ test("[AUDIT-11] guards re-entrant _addon.exports init, verifies proof on READY,
     const reJson = JSON.parse(reOut.stdout);
     assert.equal(reJson.reentryErr, "E0:E0");
     assert.equal(reJson.ans, 47);
+
+    // 1b. A BigInt construction exception during constant deserialization must
+    // abort vm_bootstrap and be converted to the established generic E0 failure.
+    const bigintFailureOut = runNode([
+      "-e",
+      `
+      const m = { exports: {} };
+      process.dlopen(m, ${JSON.stringify(nodeFile)});
+      globalThis.BigInt = function() { throw new RangeError("synthetic BigInt decode failure"); };
+      let failure = null;
+      try { m.exports({ console }, Buffer.from(${JSON.stringify(proof.toString("hex"))}, "hex")); }
+      catch (e) { failure = { code: e.code, message: e.message }; }
+      console.log(JSON.stringify(failure));
+      `,
+    ]);
+    assert.equal(bigintFailureOut.status, 0, bigintFailureOut.stderr);
+    assert.deepEqual(JSON.parse(bigintFailureOut.stdout), { code: "E0", message: "E0" });
 
     // 2. Subsequent call on READY rejects wrong/missing proof, accepts matching proof
     const readyOut = runNode([
@@ -2235,8 +2258,8 @@ test("[AUDIT-02] prevents -O2 constant folding of --anti-debug probe strings und
       "JSCEnvObservation observation = jsc_env_probe();",
       "JSCEnvObservation observation = jsc_env_probe(); if (jsc_mock_traced) observation.signals |= JSC_AD_SIGNAL_TRACER;"
     ).replace(
-      "  napi_value init_fn;",
-      "  napi_value tfn = NULL; napi_create_function(env, NULL, 0, jsc_toggle_mock_tracer, NULL, &tfn);\n  napi_value init_fn;"
+      "  napi_value init_fn = NULL;",
+      "  napi_value tfn = NULL; napi_create_function(env, NULL, 0, jsc_toggle_mock_tracer, NULL, &tfn);\n  napi_value init_fn = NULL;"
     ).replace(
       "  return init_fn;",
       "  napi_set_named_property(env, init_fn, \"_dbgSim\", tfn);\n  return init_fn;"

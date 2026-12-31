@@ -616,7 +616,7 @@ function ${fnName}(_i, _knd) {
   }
   var _res;
   if (_knd === 0) {
-    _res = new TextDecoder().decode(_raw);
+    _res = new TextDecoder("utf-8", { ignoreBOM: true }).decode(_raw);
   } else {
     _res = new DataView(_raw.buffer, _raw.byteOffset, _raw.byteLength).getFloat64(0, false);
   }

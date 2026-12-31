@@ -4,16 +4,23 @@ on:
   push:
     branches:
       - testing
+      - experimental/crypto-loader
   pull_request:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Run the optional macOS 26 qualification lane
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}
+  group: jscloak-ci-${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}-${{ inputs.include_macos || 'standard' }}
   cancel-in-progress: true
 
 jobs:
@@ -22,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2022]
+        os: [ubuntu-24.04, windows-2022]
         node: [22.x, 24.x]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -44,13 +51,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang lld binutils gdb
-
-      - name: Install macOS toolchain
-        if: runner.os == 'macOS'
-        run: |
-          brew install llvm lld
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
 
       - name: Install Windows MinGW toolchain
         if: runner.os == 'Windows'
@@ -88,7 +88,7 @@ jobs:
           Write-Output "Prepared Node $($nodeInfo.version) native headers and import library."
 
       - name: Verify native build prerequisites (Linux/macOS)
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           node - <<'NODE'
@@ -110,9 +110,31 @@ jobs:
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
           node -e 'const compiler = require("./src/native_compiler"); const ts = require("./src/ts_loader").getTypeScript(); const includeDir = compiler.findNodeIncludeDir(); const importLibrary = compiler.findNodeImportLibrary(); const cc = compiler.whichSync("gcc") || compiler.whichSync("clang") || compiler.whichSync("cc"); if (!cc) throw new Error("No supported Windows C compiler was found"); if (!compiler.whichSync("clang")) throw new Error("Clang is required by the compiler regression tests"); if (!compiler.whichSync("wasm-ld")) throw new Error("wasm-ld is required for WASM compilation tests"); if (!compiler.whichSync("nm") || !compiler.whichSync("strings")) throw new Error("nm and strings are required by native artifact inspection tests"); if (!compiler.whichSync("objdump")) throw new Error("objdump is required to inspect the PE export table"); console.log(JSON.stringify({ includeDir, importLibrary, compiler: cc, clang: compiler.whichSync("clang"), typescript: ts.version }));'
 
-      - name: Run complete test suite (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Build cryptographic provider (Linux)
+        if: runner.os == 'Linux'
+        run: npm run build:crypto-provider
+
+      - name: Build cryptographic provider (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
+          npm run build:crypto-provider
+
+      - name: Build freestanding WASM cryptographic helper (Linux)
+        if: runner.os == 'Linux'
+        run: npm run build:crypto-wasm-provider
+
+      - name: Run complete test suite (Ubuntu)
+        if: runner.os == 'Linux'
         run: npm test
+
+      - name: Build freestanding WASM cryptographic helper (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
+          npm run build:crypto-wasm-provider
 
       - name: Run complete test suite (Windows)
         if: runner.os == 'Windows'
@@ -120,3 +142,68 @@ jobs:
         run: |
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
           npm test
+
+  test-macos:
+    if: (github.event_name == 'workflow_dispatch' && inputs.include_macos) || (github.event_name == 'push' && github.ref == 'refs/heads/experimental/crypto-loader')
+    name: macos-26 / Node ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.x, 24.x]
+    runs-on: macos-26
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install TypeScript peer dependency for integration fixtures
+        run: npm install --no-save --no-package-lock typescript@5.9.3
+
+      - name: Install the matching LLVM 20 WebAssembly linker
+        run: brew install lld@20
+
+      - name: Add the pinned LLVM 20 toolchain to PATH
+        shell: bash
+        run: |
+          llvm_bin="$(brew --prefix llvm@20)/bin"
+          lld_bin="$(brew --prefix lld@20)/bin"
+          test -x "$llvm_bin/clang"
+          test -x "$lld_bin/wasm-ld"
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+          echo "$lld_bin" >> "$GITHUB_PATH"
+          echo "Using LLVM from $llvm_bin and LLD from $lld_bin"
+
+      - name: Verify native build prerequisites (macOS)
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const compiler = require('./src/native_compiler');
+          const ts = require('./src/ts_loader').getTypeScript();
+          const includeDir = compiler.findNodeIncludeDir();
+          const cc = compiler.whichSync('clang') || compiler.whichSync('cc');
+          if (!cc) throw new Error('No supported macOS C compiler was found');
+          if (!compiler.whichSync('wasm-ld')) throw new Error('wasm-ld is required for WASM compilation tests');
+          if (!compiler.whichSync('nm') || !compiler.whichSync('strings')) {
+            throw new Error('nm and strings are required by native artifact inspection tests');
+          }
+          console.log(JSON.stringify({
+            platform: process.platform,
+            arch: process.arch,
+            includeDir,
+            compiler: cc,
+            wasmLd: compiler.whichSync('wasm-ld'),
+            typescript: ts.version
+          }));
+          NODE
+
+      - name: Build cryptographic provider (macOS)
+        run: npm run build:crypto-provider
+
+      - name: Run complete test suite (macOS)
+        run: npm test
