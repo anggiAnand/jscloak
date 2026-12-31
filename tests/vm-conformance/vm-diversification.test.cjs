@@ -276,11 +276,20 @@ test("[STAGE-4][IMAGE-01] constant-pool permutation and fused-op selection are d
     });
     const nativePath = path.join(poolDir, "v1-pool-only.node");
     fs.writeFileSync(nativePath, native.nodeBytes);
-    const addon = { exports: {} };
-    process.dlopen(addon, nativePath);
-    const nativeRun = addon.exports({ console }, PROOF);
-    const nativeFn = runModuleEntry(nativeRun, poolOnly.modules[0].vmEntryFnId, poolDir);
-    assert.deepEqual([nativeFn(true), nativeFn(false)], ["alpha", "beta"]);
+    const nativeScript = `
+      const addon = { exports: {} };
+      process.dlopen(addon, ${JSON.stringify(nativePath)});
+      const run = addon.exports({ console }, Buffer.from(${JSON.stringify(PROOF.toString("hex"))}, "hex"));
+      const exports = {};
+      const module = { exports };
+      run(${poolOnly.modules[0].vmEntryFnId}, exports, [
+        exports, () => {}, module, "vm-diversification-fixture.js", ${JSON.stringify(poolDir)}
+      ]);
+      console.log(JSON.stringify([exports.run(true), exports.run(false)]));
+    `;
+    const nativeRun = runNode(["-e", nativeScript], { cwd: poolDir });
+    assert.equal(nativeRun.status, 0, nativeRun.stderr || nativeRun.stdout);
+    assert.deepEqual(JSON.parse(nativeRun.stdout), ["alpha", "beta"]);
 
     const wasm = compileWasmModule(poolOnly.vmImage, poolOnly.opcodes, createRng(0x7815), {
       externalProof: PROOF,
@@ -350,11 +359,21 @@ test("[STAGE-4][BACKEND-01] fused constant/binary operations preserve behavior a
       });
       const file = path.join(dir, "stage4-" + level + ".node");
       fs.writeFileSync(file, built.nodeBytes);
-      const addon = { exports: {} };
-      process.dlopen(addon, file);
-      const run = addon.exports({ console }, PROOF);
-      const fn = runModuleEntry(run, entryId, dir);
-      assert.deepEqual([fn(true), fn(false)], [expectedResult(true), expectedResult(false)]);
+      const nativeScript = `
+        const addon = { exports: {} };
+        process.dlopen(addon, ${JSON.stringify(file)});
+        const proof = Buffer.from(${JSON.stringify(PROOF.toString("hex"))}, "hex");
+        const run = addon.exports({ console }, proof);
+        const exports = {};
+        const module = { exports };
+        run(${entryId}, exports, [
+          exports, () => {}, module, "vm-diversification-fixture.js", ${JSON.stringify(dir)}
+        ]);
+        console.log(JSON.stringify([exports.run(true), exports.run(false)]));
+      `;
+      const nativeRun = runNode(["-e", nativeScript], { cwd: dir });
+      assert.equal(nativeRun.status, 0, nativeRun.stderr || nativeRun.stdout);
+      assert.deepEqual(JSON.parse(nativeRun.stdout), [expectedResult(true), expectedResult(false)]);
     }
 
     const wasm = compileWasmModule(vm.vmImage, vm.opcodes, createRng(0x4502), {
