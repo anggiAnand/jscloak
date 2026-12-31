@@ -13,6 +13,7 @@ const { buildJsVmSource } = require("./runtime/vm_fallback");
 const { buildWasmBridgeSource } = require("./runtime/vm_wasm_tpl");
 const { buildMinimalCryptoLoader } = require("./runtime/minimal_crypto_loader");
 const { buildPortableMinimalCryptoLoader } = require("./runtime/minimal_crypto_loader_portable");
+const { parseVmImage, getVmFusedOpcodeNames } = require("./vm_image");
 
 function makeCipherParams(rng) {
   const key = Buffer.alloc(32);
@@ -178,6 +179,70 @@ function obfuscateLauncherSnippet(code, filename, rng, factory, preserveNames, o
   return out;
 }
 
+function assertCompleteVmPackageInputs(modules, vmResult, entryId) {
+  const errors = [];
+  if (!Array.isArray(modules) || modules.length === 0) {
+    errors.push("<bundle> — VM package must contain at least one module");
+  }
+  if (!vmResult || !Buffer.isBuffer(vmResult.vmImage) || vmResult.vmImage.length < 8) {
+    errors.push("<bundle> — VM package is missing a serialized VM image");
+  }
+  if (!vmResult || !Number.isSafeInteger(vmResult.numFunctions) || vmResult.numFunctions < 1) {
+    errors.push("<bundle> — VM package has no valid function table");
+  }
+  if (!vmResult || !Array.isArray(vmResult.vmModules)) {
+    errors.push("<bundle> — VM compiler did not provide its fully-virtualized module list");
+  }
+
+  let parsedImage = null;
+  if (vmResult && Buffer.isBuffer(vmResult.vmImage) && vmResult.vmImage.length >= 8) {
+    try {
+      parsedImage = parseVmImage(vmResult.vmImage, vmResult.opcodes);
+    } catch {
+      errors.push("<bundle> — serialized VM image failed structural and bytecode validation");
+    }
+  }
+  if (parsedImage && Number.isSafeInteger(vmResult.numFunctions) &&
+      parsedImage.functionCount !== vmResult.numFunctions) {
+    errors.push("<bundle> — compiler function count does not match the serialized VM image");
+  }
+
+  if (Array.isArray(modules) && vmResult && Array.isArray(vmResult.vmModules)) {
+    const expectedIds = new Set();
+    const compiledIds = new Set(vmResult.vmModules);
+    if (compiledIds.size !== vmResult.vmModules.length) {
+      errors.push("<bundle> — VM compiler returned duplicate module identifiers");
+    }
+    for (const mod of modules) {
+      const file = mod.relPath || mod.filePath || ("module#" + String(mod.id));
+      if (!Number.isSafeInteger(mod.id) || expectedIds.has(mod.id)) {
+        errors.push(file + " — module identifier is invalid or duplicated");
+      }
+      expectedIds.add(mod.id);
+      if (!Number.isSafeInteger(mod.vmEntryFnId) || mod.vmEntryFnId < 0 ||
+          !parsedImage || mod.vmEntryFnId >= parsedImage.functionCount) {
+        errors.push(file + " — module does not reference a valid serialized VM function entry");
+      }
+      if (!compiledIds.has(mod.id)) {
+        errors.push(file + " — module is absent from the compiler's fully-virtualized module list");
+      }
+      if (mod.patchedSource != null || mod.obfuscatedSource != null || mod.astSources != null) {
+        errors.push(file + " — residual executable JavaScript is present in VM package input");
+      }
+    }
+    for (const id of compiledIds) {
+      if (!expectedIds.has(id)) errors.push("module#" + String(id) + " — compiler reported an unknown VM module");
+    }
+    if (!expectedIds.has(entryId)) {
+      errors.push("<bundle> — entry module does not exist in the packaged module table");
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error("VM package invariant failed:\n" + errors.map((item) => " - " + item).join("\n"));
+  }
+}
+
 function buildStandardBundleStub(params) {
   const {
     entryId,
@@ -200,6 +265,8 @@ function buildStandardBundleStub(params) {
   } = params;
 
   const nativeOnly = profile === "native";
+  const astOnly = profile === "ast";
+  if (!astOnly) assertCompleteVmPackageInputs(modules, vmResult, entryId);
   const observationBypassNotice = !nativeOnly && antiDebugPolicy === "observe"
     ? `  if (!_vmExec) {
     try { process.stderr.write("[jscloak] Notice: anti-debug observation is native-tier only; this portable execution path is not observed.\\n"); } catch (_) {}
@@ -264,16 +331,18 @@ function buildStandardBundleStub(params) {
   let encFallback = "";
   let cFb = { key: Buffer.alloc(0), inv: Buffer.alloc(0) };
   if (!nativeOnly) {
-    const astSources = {};
-    for (const m of modules) {
-      if (m.vmEntryFnId === null) {
-        astSources[m.id] = m.obfuscatedSource || m.loweredSource;
+    let fbObj;
+    if (astOnly) {
+      const astSources = {};
+      for (const m of modules) {
+        astSources[m.id] = m.obfuscatedSource || m.renamedSource || m.loweredSource;
       }
+      fbObj = { astSources };
+    } else {
+      fbObj = {
+        vmImageB64: vmResult.vmImage.toString("base64"),
+      };
     }
-    const fbObj = {
-      vmImageB64: vmResult && vmResult.numFunctions > 0 ? vmResult.vmImage.toString("base64") : "",
-      astSources,
-    };
     cFb = makeCipherParams(rng);
     let fbKey = cFb.key;
     if (proofBundle && (hasKeyCheck || hasPrecheck)) {
@@ -351,7 +420,7 @@ var _I_F = Buffer.from(${JSON.stringify(cFb.inv.toString("base64"))}, "base64");
     : `
 ${precheckSnippet}
 ${wasmBridgeCode}
-${vmResult && vmResult.numFunctions > 0 ? buildJsVmSource(vmResult.opcodes, vJsVm) : ""}
+${vmResult && vmResult.numFunctions > 0 ? buildJsVmSource(vmResult.opcodes, vJsVm, { fusedOpcodeNames: getVmFusedOpcodeNames(vmResult.vmImage, vmResult.opcodes) }) : ""}
 `;
 
   const buildProofBlock = `
@@ -483,6 +552,33 @@ ${buildProofBlock}
   return ${vReq}(_meta.entryId);
 }
 `
+    : astOnly
+    ? `
+function ${vRun}() {
+  var _meta = JSON.parse(${vDec}(_D_M, _K_M, _I_M).toString("utf8"));
+${buildProofBlock}
+  var _astFb = JSON.parse(${vDec}(_D_F, _K_F, _I_F).toString("utf8"));
+  if (!_astFb || !_astFb.astSources || typeof _astFb.astSources !== "object") throw new Error("E0");
+  var _modMap = {};
+  for (var _i = 0; _i < _meta.modules.length; _i++) {
+    _modMap[_meta.modules[_i].id] = _meta.modules[_i];
+  }
+  var _cache = {};
+  function ${vReq}(_id) {
+    if (Object.prototype.hasOwnProperty.call(_cache, _id)) return _cache[_id].exports;
+    if (!_modMap[_id]) throw new Error("E0");
+    var _m = (_id === _meta.entryId) ? module : { exports: {}, id: String(_id), filename: __filename, loaded: false };
+    _cache[_id] = _m;
+    var _code = _astFb.astSources[String(_id)];
+    if (typeof _code !== "string") throw new Error("E0");
+    var _fn = new Function("exports", "__jsc_req", "module", "__filename", "__dirname", "__jsc_vm", _code);
+    _fn(_m.exports, ${vReq}, _m, __filename, __dirname, null);
+    _m.loaded = true;
+    return _m.exports;
+  }
+  return ${vReq}(_meta.entryId);
+}
+`
     : `
 ${nativeLoaderFn}
 function ${vRun}() {
@@ -520,10 +616,9 @@ ${observationBypassNotice}
       try { process.stderr.write("[jscloak] Warning: executing the JavaScript fallback tier from this portable artifact.\\n"); } catch (_) {}
     }
     var _f = _getFb();
-    if (_f.vmImageB64) {
-      _vmExec = ${vJsVm}(Buffer.from(_f.vmImageB64, "base64"), _hg);
-    }
+    _vmExec = ${vJsVm}(Buffer.from(_f.vmImageB64, "base64"), _hg);
   }
+  if (typeof _vmExec !== "function") throw new Error("E0");
 
   var _modMap = {};
   for (var _i = 0; _i < _meta.modules.length; _i++) {
@@ -536,14 +631,7 @@ ${observationBypassNotice}
     if (!_rec) throw new Error("E0");
     var _m = (_id === _meta.entryId) ? module : { exports: {}, id: String(_id), filename: __filename, loaded: false };
     _cache[_id] = _m;
-    if (_rec.vmEntryFnId !== null && _vmExec) {
-      _vmExec(_rec.vmEntryFnId, _m.exports, [_m.exports, ${vReq}, _m, __filename, __dirname]);
-    } else {
-      var _srcs = _getFb().astSources;
-      var _code = _srcs[String(_id)];
-      var _fn = new Function("exports", "__jsc_req", "module", "__filename", "__dirname", "__jsc_vm", _code);
-      _fn(_m.exports, ${vReq}, _m, __filename, __dirname, _vmExec);
-    }
+    _vmExec(_rec.vmEntryFnId, _m.exports, [_m.exports, ${vReq}, _m, __filename, __dirname]);
     _m.loaded = true;
     return _m.exports;
   }
@@ -670,4 +758,5 @@ module.exports = {
   encryptPayload,
   decryptPayload,
   makeCipherParams,
+  assertCompleteVmPackageInputs,
 };

@@ -21,5 +21,8 @@
     "test": "node tests/test_jscloak.mjs",
     "build:crypto-provider": "node scripts/build-crypto-provider.js",
     "build:crypto-wasm-provider": "node scripts/build-crypto-wasm-provider.js"
+  },
+  "dependencies": {
+    "terser": "5.51.4"
   }
 }

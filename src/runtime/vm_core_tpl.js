@@ -1,7 +1,8 @@
 "use strict";
 
-const { OPCODE_NAMES } = require("../vm_compiler");
-const { buildCImageValidator } = require("../vm_image");
+const { OPCODE_NAMES, FUSED_BINARY_OPS } = require("../vm_compiler");
+const { VM_FUSED_BINARY_OPCODE_NAMES } = require("../vm_image");
+const { buildCImageValidator, getVmFusedOpcodeNames } = require("../vm_image");
 const {
   normalizeHardeningLevel,
   computeTableDigest,
@@ -37,10 +38,19 @@ const H_SRC_JS =
     "if(new.target){var r=Reflect.apply(cb,this,arguments);return(r!==null&&(typeof r==='object'||typeof r==='function'))?r:this;}" +
     "_t[0]=this;return Reflect.apply(cb,_s,arguments);" +
   "},{})," +
-  "_s,_t" +
+  "_s,_t," +
+  FUSED_BINARY_OPS.map((name) => {
+    const expressions = {
+      ADD: "+", SUB: "-", MUL: "*", DIV: "/", MOD: "%", POW: "**",
+      BIT_AND: "&", BIT_OR: "|", BIT_XOR: "^", SHL: "<<", SHR: ">>", USHR: ">>>",
+      EQ: "==", NEQ: "!=", SEQ: "===", SNEQ: "!==", LT: "<", LTE: "<=",
+      GT: ">", GTE: ">=", IN: "in", INSTANCEOF: "instanceof",
+    };
+    return `(a,b)=>a ${expressions[name]} b`;
+  }).join(",") +
   "]; })()";
 
-function emitHardenedNativeHandlers(plan, rng, adConfig = null) {
+function emitHardenedNativeHandlers(plan, rng, adConfig = null, activeFusedNames = FUSED_BINARY_OPS) {
   const va = "_hva";
   const vb = "_hvb";
   const intense = plan.intense;
@@ -577,6 +587,34 @@ static int h_FOR_IN_KEYS(VMExecCtx *ctx) {
 #undef H_REQUIRE_POP
 `;
 
+  const fusedBaseHandler = (name) => {
+    if (name === "ADD") return "h_ADD";
+    if (["SUB", "MUL", "DIV", "MOD", "POW"].includes(name)) return "h_ARITH";
+    if (["BIT_AND", "BIT_OR", "BIT_XOR", "SHL", "SHR", "USHR"].includes(name)) return "h_BITOP";
+    if (["EQ", "NEQ"].includes(name)) return "h_EQOP";
+    if (["SEQ", "SNEQ"].includes(name)) return "h_SEQOP";
+    if (["LT", "LTE", "GT", "GTE"].includes(name)) return "h_RELOP";
+    if (name === "IN") return "h_IN";
+    return "h_INSTANCEOF";
+  };
+  const activeFusedSet = new Set(activeFusedNames);
+  const fusedHandlers = FUSED_BINARY_OPS.filter((name) => activeFusedSet.has(name)).map((name) => `
+static int h_CONST_PAIR_${name}(VMExecCtx *ctx) {
+  uint16_t left_idx = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  uint16_t right_idx = read_u16(ctx->code + ctx->ip); ctx->ip += 2u;
+  napi_value left, right;
+  H_CHECK(napi_get_element(ctx->env, ctx->consts_arr, left_idx, &left) == napi_ok);
+  H_CHECK(napi_get_element(ctx->env, ctx->consts_arr, right_idx, &right) == napi_ok);
+  H_ENSURE(2u);
+  ctx->stk[ctx->sp++] = left;
+  ctx->stk[ctx->sp++] = right;
+  uint8_t previous_op = ctx->cur_op;
+  ctx->cur_op = JSC_OP_${name};
+  int result = ${fusedBaseHandler(name)}(ctx);
+  ctx->cur_op = previous_op;
+  return result;
+}`).join("\n");
+
   const opHandlerName = (opName) => {
     if (["SUB", "MUL", "DIV", "MOD", "POW"].includes(opName)) return "h_ARITH";
     if (["BIT_AND", "BIT_OR", "BIT_XOR", "SHL", "SHR", "USHR"].includes(opName)) return "h_BITOP";
@@ -801,6 +839,7 @@ ${adLoopCheck}${arms.map((a, idx) => `    ${idx === 0 ? "if" : "else if"} (${a.c
 typedef int (*VmHandlerFn)(VMExecCtx *);
 ${trapFns.join("\n")}
 ${coreHandlers}
+${fusedHandlers}
 ${cloneFns.join("\n")}
 
 static const VmHandlerFn dispatch_tbl[256] = {
@@ -810,13 +849,31 @@ ${flattenedExecFn}
 `;
 }
 
-function emitBaselineSwitchExec(adConfig = null) {
+function emitBaselineSwitchExec(adConfig = null, activeFusedNames = FUSED_BINARY_OPS) {
   const adInit = adConfig
     ? `  uint32_t _ad_tick = 0u;\n  uint32_t _ad_next = (((++vm->ad_call_seq % ${adConfig.callStride}u) == 0u)) ? 0u : ${adConfig.stepStride}u;\n`
     : "";
   const adLoopCheck = adConfig
     ? `    if (_ad_tick >= _ad_next && jsc_ad_tick_check(vm, env, _ad_tick, &_ad_next, ${adConfig.stepStride}u)) { ret_val = NULL; goto done; }\n    _ad_tick++;\n`
     : "";
+  const activeFusedSet = new Set(activeFusedNames);
+  const fusedBaselineCases = FUSED_BINARY_OPS.filter((name) => activeFusedSet.has(name)).map((name) => {
+    const index = FUSED_BINARY_OPS.indexOf(name);
+    return `
+      case JSC_OP_CONST_PAIR_${name}: {
+        uint16_t left_idx = read_u16(code + ip); ip += 2u;
+        uint16_t right_idx = read_u16(code + ip); ip += 2u;
+        napi_value left, right;
+        CHECK_OR_UNWIND(napi_get_element(env, consts_arr, left_idx, &left) == napi_ok);
+        CHECK_OR_UNWIND(napi_get_element(env, consts_arr, right_idx, &right) == napi_ok);
+        napi_value hargs[2] = { left, right };
+        napi_value result = call_helper(vm, ${32 + index}u, 2u, hargs);
+        CHECK_OR_UNWIND(result != NULL);
+        ENSURE_STK(1u);
+        stk[sp++] = result;
+        break;
+      }`;
+  }).join("\n");
   return `
 static napi_value vm_exec(
   VMState *vm,
@@ -919,6 +976,7 @@ ${adLoopCheck}    uint8_t op = code[ip++];
         stk[sp++] = val;
         break;
       }
+${fusedBaselineCases}
       case JSC_OP_GET_LOC: {
         uint16_t slot = read_u16(code + ip); ip += 2;
         napi_value val;
@@ -1439,7 +1497,15 @@ function buildNativeCSource(vmImageBuf, opcodes, rng, options = {}) {
   const antiDebug = antiDebugPolicy !== "off";
   const externalProof = options.externalProof || null;
 
-  const plan = buildDispatchPlan(OPCODE_NAMES, opcodes, rng, level);
+  const activeFusedOpcodeNames = getVmFusedOpcodeNames(vmImageBuf, opcodes);
+  const activeFusedNames = activeFusedOpcodeNames.map((name) => name.slice("CONST_PAIR_".length));
+  const activeFusedSet = new Set(activeFusedOpcodeNames);
+  const runtimeOpcodeNames = OPCODE_NAMES.filter((name) =>
+    !VM_FUSED_BINARY_OPCODE_NAMES.includes(name) || activeFusedSet.has(name)
+  );
+  const plan = buildDispatchPlan(runtimeOpcodeNames, opcodes, rng, level, {
+    cloneOpcodes: activeFusedOpcodeNames,
+  });
   const dispXor = hardened ? rng.int(1, 254) : 0;
 
   // Mask dispMap inside the encrypted vmImage envelope when hardened
@@ -1528,8 +1594,8 @@ function buildNativeCSource(vmImageBuf, opcodes, rng, options = {}) {
       ].join("\n") + "\n"
     : "";
   const execImpl = hardened
-    ? emitHardenedNativeHandlers(plan, rng, adConfig)
-    : emitBaselineSwitchExec(adConfig);
+    ? emitHardenedNativeHandlers(plan, rng, adConfig, activeFusedNames)
+    : emitBaselineSwitchExec(adConfig, activeFusedNames);
 
   const preExecSupport = `
 static void jsc_memzero(void *p, size_t n) {
@@ -1578,7 +1644,7 @@ static int jsc_ad_tick_check(VMState *vm, napi_env env, uint32_t step_tick, uint
   const initC = `
 ${emitCrc32C()}
 ${emitSha256C()}
-${buildCImageValidator()}
+${buildCImageValidator({ fusedOpcodeNames: activeFusedOpcodeNames })}
 
 static int jsc_verify_global_proxy_native(napi_env env) {
   napi_value global = NULL, obj_ctor = NULL, gopd_fn = NULL, fn_ctor = NULL, fn_proto = NULL, tostr_fn = NULL;
@@ -1728,8 +1794,8 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   jsc_memzero(mkey, sizeof(mkey));
 
   uint32_t validated_nc = 0u, validated_nf = 0u;
-  uint32_t validated_functions_off = 0u;
-  if (!jsc_validate_vm_image(plain + 16u + 256u, exp_ml, &validated_nc, &validated_nf, &validated_functions_off)) {
+  uint32_t validated_constants_off = 0u, validated_functions_off = 0u;
+  if (!jsc_validate_vm_image(plain + 16u + 256u, exp_ml, &validated_nc, &validated_nf, &validated_constants_off, &validated_functions_off)) {
     jsc_memzero(plain, (size_t)sizeof(JSC_BLOB));
     free(plain);
     return 0;
@@ -1739,9 +1805,8 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   vm->disp_xor = ${mbaConst32Expr(dispXor, "_kva", "_kvb", rng, intense)} & 0xffu;
   vm->run_salt = ${mbaConst32Expr(plan.runSalt, "_kva", "_kvb", rng, intense)};
 
-  size_t off = 16u + 256u;
+  size_t off = 16u + 256u + validated_constants_off;
   uint32_t nc = validated_nc;
-  off += 4u;
   napi_value consts_arr, v_undef, v_null, v_false, v_true;
   napi_get_undefined(env, &v_undef);
   napi_get_null(env, &v_null);

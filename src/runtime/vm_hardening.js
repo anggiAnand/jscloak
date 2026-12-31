@@ -315,7 +315,7 @@ function createWasmImportMap(rng) {
   return map;
 }
 
-function buildDispatchPlan(opcodeNames, opcodes, rng, level) {
+function buildDispatchPlan(opcodeNames, opcodes, rng, level, options = {}) {
   const intense = level === "intense";
   const trapCount = intense ? 12 : 8;
   const runSalt = rng.int(1, 254);
@@ -325,9 +325,13 @@ function buildDispatchPlan(opcodeNames, opcodes, rng, level) {
 
   const slotEntries = new Array(256);
   const opPrimarySlot = {};
+  const availableOpcodes = new Set(opcodeNames);
+  const selectedCloneOpcodes = Array.isArray(options.cloneOpcodes)
+    ? options.cloneOpcodes.filter((name) => availableOpcodes.has(name))
+    : [];
   const cloneOpcodes = new Set(
     intense
-      ? ["CONST", "GET_LOC", "SET_LOC", "ADD", "JMP", "JMP_FALSE", "CALL", "CALL_METHOD", "GET_PROP", "SET_PROP", "RET"]
+      ? ["CONST", "GET_LOC", "SET_LOC", "ADD", "JMP", "JMP_FALSE", "CALL", "CALL_METHOD", "GET_PROP", "SET_PROP", "RET", ...selectedCloneOpcodes]
       : []
   );
 
@@ -362,7 +366,7 @@ function buildDispatchPlan(opcodeNames, opcodes, rng, level) {
   }
   for (let b = 0; b < 256; b++) {
     const opName = opcodes.byteToName[b];
-    if (opName) {
+    if (opName && opPrimarySlot[opName] !== undefined) {
       const useClone = intense && opCloneSlots[opName] !== undefined && rng.int(0, 1) === 1;
       dispMap[b] = useClone ? opCloneSlots[opName] : opPrimarySlot[opName];
     } else {

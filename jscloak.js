@@ -30,9 +30,11 @@ const {
   createBundleMeta,
   buildExternalProof,
   buildBundleStub,
+  assertCompleteVmPackageInputs,
 } = require("./src/packager");
 const { serializeLockedPayload, serializePortableLockedPayload } = require("./src/crypto/locked_payload");
 const { sealPayload } = require("./src/crypto/crypto");
+const { finalizeJavaScriptArtifact } = require("./src/runtime/finalizer");
 const { loadNativeProvider } = require("./src/crypto/native_provider");
 const { buildCryptoProvider, OUTPUT: CRYPTO_PROVIDER_OUTPUT } = require("./scripts/build-crypto-provider");
 const { ensureCryptoWasmProvider, OUTPUT: CRYPTO_WASM_PROVIDER_OUTPUT } = require("./scripts/build-crypto-wasm-provider");
@@ -90,7 +92,7 @@ function ensureCryptoProvider() {
   return loadNativeProvider();
 }
 
-function getLockedVmEligibilityDiagnostics(modules, vmResult) {
+function getVmEligibilityDiagnostics(modules, vmResult) {
   const diagnostics = [];
   if (!vmResult || !Array.isArray(modules)) {
     return ["<bundle> :: <module entry> — VM compiler did not return a complete bundle result"];
@@ -171,6 +173,9 @@ function protectProject(entryFile, outputFile, options = {}) {
   }
   const nativeOnly = normalizedProfile === "native" && useVm;
   const effectiveProfile = useVm ? normalizedProfile : "ast";
+  if (useVm && String(targetContext || "cjs").toLowerCase() !== "cjs") {
+    throw new Error("--target-context is no longer supported for VM builds because partial VM compilation has been removed.");
+  }
   const normalizedLockedMode = lockedMode === null || lockedMode === undefined
     ? null
     : String(lockedMode).toLowerCase();
@@ -191,17 +196,27 @@ function protectProject(entryFile, outputFile, options = {}) {
   if (lockedBuild && (precheckFile || precheckExpected !== null && precheckExpected !== undefined)) {
     throw new Error("Locked builds do not accept prechecks or launcher-side JavaScript.");
   }
-  if (lockedBuild && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
+  if (useVm && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
     const partialOptions = [
       selective ? "--selective" : null,
       vmOnly.length > 0 ? "--vm-only" : null,
       skipVm.length > 0 ? "--skip-vm" : null,
     ].filter(Boolean);
+    if (lockedBuild) {
+      throw new Error(
+        "Locked builds do not accept prechecks, selective VM compilation, --vm-only, or --skip-vm; " +
+        "these options can leave executable code outside the encrypted VM image (" +
+        partialOptions.join(", ") + "). Use a complete VM build."
+      );
+    }
     throw new Error(
-      "Locked builds do not accept prechecks, selective VM compilation, --vm-only, or --skip-vm; " +
-      "these options can leave executable code outside the encrypted VM image (" +
-      partialOptions.join(", ") + "). Use a complete VM build."
+      "VM builds always require complete whole-module VM compilation and do not accept " +
+      "--selective, --vm-only, or --skip-vm; these options can leave executable code outside the VM image (" +
+      partialOptions.join(", ") + "). Use --no-vm for the separate AST-only mode."
     );
+  }
+  if (!useVm && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
+    throw new Error("--selective, --vm-only, and --skip-vm apply only to partial VM compilation; use --no-vm alone for AST-only builds.");
   }
   let effectiveLegacyKeySecret = legacyKeySecret;
   if (legacyKeyProof && (effectiveLegacyKeySecret === null || effectiveLegacyKeySecret === undefined)) {
@@ -306,7 +321,7 @@ function protectProject(entryFile, outputFile, options = {}) {
       vmOnly,
       skipVm,
       targetContext,
-      strictWholeModule: lockedBuild,
+      strictWholeModule: true,
     });
     processedModules = vmResult.modules;
     if (!quiet) {
@@ -336,13 +351,17 @@ function protectProject(entryFile, outputFile, options = {}) {
       selectiveWarnings: [],
     };
   }
-  if (lockedBuild) {
-    const eligibilityDiagnostics = getLockedVmEligibilityDiagnostics(processedModules, vmResult);
+  if (useVm) {
+    const eligibilityDiagnostics = getVmEligibilityDiagnostics(processedModules, vmResult);
     if (eligibilityDiagnostics.length > 0) {
       throw new Error(
-        "Locked build VM eligibility failed before native compilation or artifact emission:\n" +
+        (lockedBuild ? "Locked build" : "VM build") +
+        " VM eligibility failed before native compilation or artifact emission:\n" +
         eligibilityDiagnostics.map((item) => " - " + item).join("\n")
       );
+    }
+    if (lockedBuild) {
+      assertCompleteVmPackageInputs(processedModules, vmResult, lowered.entryId);
     }
   }
   if (resolvedAntiDebugPolicy !== "off" && vmResult.numFunctions === 0) {
@@ -573,6 +592,7 @@ function protectProject(entryFile, outputFile, options = {}) {
           cryptoWasmProviderBytes: providerBytes,
           credentialProviderBytes,
           vmOpcodes: vmResult.opcodes,
+          vmImage: vmResult.vmImage,
           wasmImportMap: wasmResult ? wasmResult.importMap : null,
           hasWasmVm: Boolean(wasmResult && wasmResult.wasmBytes),
         });
@@ -627,6 +647,10 @@ function protectProject(entryFile, outputFile, options = {}) {
       antiDebugPolicy: resolvedAntiDebugPolicy,
     });
   }
+
+  // Finalize the complete generated JavaScript launcher once, regardless of
+  // standard/locked or native/portable packaging. Binary payloads are untouched.
+  stub = finalizeJavaScriptArtifact(stub);
 
   const outPath = path.resolve(outputFile);
   try {
@@ -686,11 +710,9 @@ Options:
   --precheck-expected <val>   Expected return value for --precheck / @cloak-precheck
   --no-compile                Skip native .node compilation (portable profile only)
   --no-wasm                   Skip WebAssembly (.wasm) middle-tier compilation
-  --no-vm                     Disable custom bytecode VM (AST obfuscation only)
-  --selective                 Only virtualize functions marked @cloak-vm / --vm-only
-  --vm-only <names>           Comma-separated top-level functions to force into VM
-  --skip-vm <names>           Comma-separated top-level functions to keep in AST JS
-  --target-context <ctx>      Partial VM binding context: cjs (default), esm, browser, stripped
+  --no-vm                     Use the separate AST-only obfuscation mode
+  --selective / --vm-only / --skip-vm
+                              Removed: VM builds now require whole-program virtualization
   --no-rename                 Disable identifier renaming
   --no-const-enc              Disable AST constant encryption
   --no-flatten                Disable AST control-flow flattening
@@ -792,7 +814,8 @@ function parseArgs(argv) {
     } else if (a === "--skip-vm") {
       opts.skipVm = nextVal().split(",").map((s) => s.trim()).filter(Boolean);
     } else if (a === "--target-context") {
-      opts.targetContext = nextVal();
+      nextVal();
+      throw new Error("--target-context is no longer supported because partial VM compilation has been removed.");
     } else if (a === "--no-rename") opts.enableRename = false;
     else if (a === "--no-const-enc") opts.enableConstEnc = false;
     else if (a === "--no-flatten") opts.enableFlatten = false;
