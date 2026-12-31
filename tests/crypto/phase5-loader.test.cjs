@@ -10,9 +10,9 @@ const test = require("node:test");
 
 const { protectProject } = require("../../jscloak");
 const { loadNativeProvider } = require("../../src/crypto/native_provider");
-const { openPayload } = require("../../src/crypto/crypto");
+const { openPayload, sealPayload } = require("../../src/crypto/crypto");
 const { parseEnvelope } = require("../../src/crypto/envelope");
-const { parseLockedPayload } = require("../../src/crypto/locked_payload");
+const { parseLockedPayload, serializePortableLockedPayload } = require("../../src/crypto/locked_payload");
 const { buildCryptoProvider, OUTPUT: PROVIDER_PATH } = require("../../scripts/build-crypto-provider");
 
 if (!fs.existsSync(PROVIDER_PATH)) buildCryptoProvider();
@@ -136,6 +136,39 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
     assert.notEqual(damaged.status, 0);
     assert.match(damaged.stderr, /Unable to unlock/);
     assert.doesNotMatch(damaged.stdout, new RegExp(APP_MARKER));
+
+    const portablePayload = serializePortableLockedPayload({
+      entryId: 0,
+      modules: [{ id: 0, vmEntryFnId: 0 }],
+      nativeTarget: null,
+      nativeBytes: Buffer.alloc(0),
+      wasmBytes: Buffer.alloc(0),
+      vmImage: Buffer.from("valid-v2-runtime-image"),
+    });
+    let portableEnvelope;
+    try {
+      portableEnvelope = sealPayload(
+        portablePayload,
+        { mode: "key", key: recoveryKey },
+        provider
+      );
+    } finally {
+      portablePayload.fill(0);
+    }
+    const portableLockedOutput = path.join(dir, "portable-payload-in-native-loader.js");
+    const portableLockedSource = source.replace(
+      sealedMatch[0],
+      'var _sealed = Buffer.from("' + portableEnvelope.toString("base64") + '", "base64");'
+    );
+    fs.writeFileSync(portableLockedOutput, portableLockedSource, { mode: 0o755 });
+    const wrongPayloadVersion = runArtifact(portableLockedOutput, {
+      JSCLOAK_KEY: recoveryKey.toString("base64url"),
+    });
+    assert.notEqual(wrongPayloadVersion.status, 0);
+    assert.match(wrongPayloadVersion.stderr, /Invalid protected artifact\./);
+    assert.doesNotMatch(wrongPayloadVersion.stderr, /TypeError|Cannot read properties/);
+    assert.doesNotMatch(wrongPayloadVersion.stdout, new RegExp(APP_MARKER));
+    portableEnvelope.fill(0);
   } finally {
     if (opened && Buffer.isBuffer(opened.plaintext)) opened.plaintext.fill(0);
     if (recoveryKey) recoveryKey.fill(0);
