@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–7.4 implemented and locally full-suite-qualified on Arch Linux x86_64 / Node 26.14.0; Ubuntu/Windows/macOS Node 22/24 hosted qualification pending
+**Status:** Phases 0–8 implemented and locally full-suite-qualified on Arch Linux x86_64 / Node 26.14.0; Phase 8 six-job Ubuntu/Windows/macOS Node 22/24 hosted qualification pending
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -33,6 +33,10 @@
 - **Remaining implementation boundary:** Interactive TTY credential handling, bounded retries, and remember/forget OS credential storage (Phase 8) remain outstanding.
 - **Post-Phase 7.4 envelope bound follow-up — implemented locally.** `toEnvelopeBuffer` now checks the intrinsic typed-array byte length against both the minimum envelope size and the maximum accepted size before creating a Buffer view or copying a non-Buffer `Uint8Array`. The prior oversized-view test used a subclass getter and did not exercise the intrinsic length; it was replaced with a genuine typed-array regression that verifies no `Buffer.from` wrapping/copy occurs on rejection. Focused Phase 3/4 tests passed 18/18; the full local suite passed 112/112, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0.
 - **M1 layout audit — still open.** Inspection of the local Clang/LLD 23.1.5 WASM provider build (1 MiB configured stack) with temporary linker-symbol exports reported `__stack_pointer = 0x100000` and `__data_end = __heap_base = 0x100100`, with 2 MiB initial linear memory. This local layout is stack-first; it does not justify relying on an unbounded `w_reset()` wipe or on the same layout across all CI linker versions. HPKE `ctx_key`, `ctx_nonce`, and `ctx_exporter` are live context outputs from `setupBaseS`/`setupBaseR` and must remain intact until `sealBase`/`openBase` finish their AEAD operation. A complete M1 closure still requires source-level cleanup on every exit path and coverage of lower-level Curve25519, SHA-256, ChaCha20, and Poly1305 frames; no speculative stack wipe was added.
+
+- **Phase 8 — Credential UX, remember/forget, and cleanup implemented locally.** Both minimal loader profiles now resolve credentials through one shared flow: mode-specific environment credentials are removed from process.env before application execution; JSCLOAK_KEY and custom --key-env remain supported; absent credentials use hidden input through the controlling terminal rather than stdin/stdout; the prompt shows a public bundle fingerprint and mode-specific format hint; wrong credentials receive at most two interactive retries and collapse to the generic unlock error. --remember asks after successful authentication and stores only the 32-byte DEK; --forget deletes the bundle-specific entry and exits before VM loading. Linux uses Secret Service via secret-tool with the credential transported over stdin; Windows uses Credential Manager; macOS uses Keychain with a device-only accessibility class. Missing OS credential storage never falls back to a file and does not block use of the credential already acquired. Accessible credential/DEK buffers are cleared on cleanup paths. No keyfile, stdin credential transport, arbitrary fd, or --unlock mode was added.
+- **Phase 8 verification:** 14 focused credential UX tests passed, including bounded retries, generic authentication failure, environment cleanup, DEK-copy ownership, TTY raw-mode restoration on success/overlength/Ctrl-C, Linux Secret Service transport/no-file-fallback, cross-platform store adapter contract, piped application stdin/stdout preservation, and --forget exiting before application execution. Focused Phase 5/7 loader/runtime and Phase 7.4 intermediate groups passed (21/21 and 11/11 respectively). Full npm test passed **126/126, 0 failed, 0 skipped, 0 TODO** on Arch Linux x86_64 / Node 26.14.0. The Linux native provider was rebuilt successfully; the Windows credential-store C branch also compiled locally to an x86-64 COFF object with MinGW. The six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 hosted matrix remains the qualification gate for actual platform-specific SDK/linker builds.
+- **Remaining security boundary:** M1 (HACL stack temporaries and WASM shadow stack) remains open and unproven. Phase 9 security testing/fuzzing and Phase 10 documentation/experimental closure are not marked complete.
 
 ## 1. Executive summary
 
@@ -868,7 +872,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 7.4 — Remaining intermediate audit findings
 
-**Execution status: Implemented locally; full-suite and six-job hosted CI qualification pending.**
+**Execution status: Implemented and locally full-suite-qualified; prior six-job hosted matrix passed in run 52811675302.**
 
 **Resolved in this pass**
 - [x] **M2 — Multi-recipient iteration:** validate and own every candidate private key before attempting HPKE; invalid types/lengths now raise a `TypeError`; a fingerprint match whose HPKE authentication fails no longer prevents later candidate keys from being tried. A deliberately colliding fingerprint test proves the later valid key succeeds.
@@ -890,39 +894,41 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 **Still open / not claimed resolved**
 - [ ] **M1 — HACL provider stack temporaries:** intermediate HPKE/HMAC/HKDF secrets and the WASM shadow stack are not proven wiped. No broad stack-memory sweep was introduced because it could erase live frames, compiler temporaries, return state, or unrelated data. This needs a bounded provider-level audit and reviewed vendor changes.
-- [ ] Complete upstream HACL/Monocypher test suites, all HPKE modes/sequence progression, and Phase 8 interactive credential UX remain separate work.
+- [ ] Complete upstream HACL/Monocypher test suites and all HPKE modes/sequence progression; Phase 8 credential UX is implemented separately below.
 
 ---
 
 ### Phase 8 — Credential UX, remember/forget, and cleanup
 
+**Execution status: Implemented locally; full-suite qualified, hosted six-job platform qualification pending.**
+
 **Tasks**
-- Read mode-appropriate environment credential early.
-- Preserve JSCLOAK_KEY and compatible --key-env behavior for symmetric-key mode.
-- Add interactive hidden TTY input using the controlling terminal, separate from application stdin/stdout.
-- Support Windows and POSIX terminal behavior; restore terminal state on success, failure, cancellation, and signals.
-- Add public bundle fingerprint and credential-format hint.
-- Add generic authentication error and at most two interactive retries.
-- Add optional --remember prompt after successful authentication and store the DEK through OS credential storage.
-- Add --forget to remove the build-specific remembered DEK and exit without executing the program.
-- If an OS credential service is unavailable, continue only with the already acquired credential and report that remembering is unavailable.
-- Clear mutable credential and key buffers on all code paths.
-- Do not add literal --unlock, keyfile, stdin, or arbitrary fd transports in v1.
+- [x] Read mode-appropriate environment credential early.
+- [x] Preserve JSCLOAK_KEY and compatible --key-env behavior for symmetric-key mode.
+- [x] Add interactive hidden TTY input using the controlling terminal, separate from application stdin/stdout.
+- [x] Support Windows and POSIX terminal behavior; restore terminal state on success, failure, cancellation, and signals.
+- [x] Add public bundle fingerprint and credential-format hint.
+- [x] Add generic authentication error and at most two interactive retries.
+- [x] Add optional --remember prompt after successful authentication and store the DEK through OS credential storage.
+- [x] Add --forget to remove the build-specific remembered DEK and exit without executing the program.
+- [x] If an OS credential service is unavailable, continue only with the already acquired credential and report that remembering is unavailable.
+- [x] Clear mutable credential and key buffers on all code paths.
+- [x] Do not add literal --unlock, keyfile, stdin, or arbitrary fd transports in v1.
 
 **Deliverables**
-- Credential-resolution helper.
-- TTY prompt and restoration tests.
-- Remember/forget adapters.
-- Error and cleanup regression tests.
+- [x] Credential-resolution helper.
+- [x] TTY prompt and restoration tests.
+- [x] Remember/forget adapters.
+- [x] Error and cleanup regression tests.
 
 **Exit criteria**
-- Piped application stdin/stdout remain usable.
-- No prompt text is written to application stdout.
-- Wrong credentials produce one generic error.
-- Retries are bounded.
-- Remembering never writes a plaintext credential file.
-- Missing OS keyring never causes an insecure file fallback.
-- All accessible temporary buffers are cleared on every exit path.
+- [x] Piped application stdin/stdout remain usable.
+- [x] No prompt text is written to application stdout.
+- [x] Wrong credentials produce one generic error.
+- [x] Retries are bounded.
+- [x] Remembering never writes a plaintext credential file.
+- [x] Missing OS keyring never causes an insecure file fallback.
+- [x] All accessible temporary buffers are cleared on every exit path.
 
 ### Phase 9 — Security testing, fuzzing, and regression
 
@@ -1095,10 +1101,10 @@ For non-locked artifacts:
 - [ ] Native profile includes no JS/WASM VM fallback.
 - [ ] Portable profile includes only permitted, tested tiers.
 - [ ] AEAD authentication completes before decompression and VM initialization.
-- [ ] Environment variable and interactive prompt work without stdout pollution.
-- [ ] Remember/forget uses OS credential storage and has no plaintext file fallback.
-- [ ] Generic authentication errors and bounded retries work.
-- [ ] Mutable secrets are cleared on all reachable exit paths, best-effort.
+- [x] Environment variable and interactive prompt work without stdout pollution.
+- [x] Remember/forget uses OS credential storage and has no plaintext file fallback.
+- [x] Generic authentication errors and bounded retries work.
+- [x] Mutable secrets are cleared on all reachable exit paths, best-effort.
 - [ ] Fuzzing, negative tests, and cross-platform regression CI pass.
 - [ ] README, SECURITY, roadmap, and technical specifications are updated.
 - [ ] Experimental branch is reviewed before any merge.

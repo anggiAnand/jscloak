@@ -7,6 +7,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
+#if defined(_WIN32)
+  #include <windows.h>
+  #include <wincred.h>
+  #include <wchar.h>
+#elif defined(__APPLE__)
+  #include <CoreFoundation/CoreFoundation.h>
+  #include <Security/Security.h>
+#endif
 
 #include "Hacl_HPKE_Curve51_CP32_SHA256.h"
 #include "Hacl_AEAD_Chacha20Poly1305.h"
@@ -327,6 +335,289 @@ static napi_value wipe_buffer(napi_env env, napi_callback_info info) {
     return undefined;
 }
 
+
+static int get_utf8_string(napi_env env, napi_value value, char **result, size_t max_length) {
+    napi_valuetype type;
+    size_t length = 0;
+    if (napi_typeof(env, value, &type) != napi_ok || type != napi_string ||
+        napi_get_value_string_utf8(env, value, NULL, 0, &length) != napi_ok ||
+        length == 0 || length > max_length) {
+        throw_type(env, "Credential-store identifier must be a short UTF-8 string.");
+        return 0;
+    }
+    char *text = (char *)malloc(length + 1u);
+    if (!text) {
+        throw_error(env, "Unable to allocate credential-store identifier.");
+        return 0;
+    }
+    size_t written = 0;
+    if (napi_get_value_string_utf8(env, value, text, length + 1u, &written) != napi_ok ||
+        written != length || memchr(text, 0, length) != NULL) {
+        jsc_secure_zero(text, length + 1u);
+        free(text);
+        throw_type(env, "Credential-store identifier is invalid.");
+        return 0;
+    }
+    *result = text;
+    return 1;
+}
+
+static int valid_bundle_fingerprint(const char *value) {
+    if (!value || strlen(value) != 24u) return 0;
+    for (size_t i = 0; i < 24u; i++) {
+        char c = value[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+static napi_value make_boolean(napi_env env, bool value) {
+    napi_value result;
+    if (napi_get_boolean(env, value, &result) != napi_ok) return throw_error(env, "Unable to create credential-store result.");
+    return result;
+}
+
+#if defined(_WIN32)
+static wchar_t *credential_target_name(const char *fingerprint) {
+    char target[64];
+    int written = snprintf(target, sizeof(target), "JSCloak/ProtectedArtifact/%s", fingerprint);
+    if (written <= 0 || (size_t)written >= sizeof(target)) return NULL;
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, NULL, 0);
+    if (count <= 0) return NULL;
+    wchar_t *wide = (wchar_t *)malloc((size_t)count * sizeof(wchar_t));
+    if (!wide) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, wide, count) != count) {
+        jsc_secure_zero(wide, (size_t)count * sizeof(wchar_t));
+        free(wide);
+        return NULL;
+    }
+    return wide;
+}
+#elif defined(__APPLE__)
+static CFMutableDictionaryRef keychain_query(const char *fingerprint, bool return_data) {
+    CFStringRef service = CFStringCreateWithCString(kCFAllocatorDefault,
+        "com.jscloak.protected-artifact.v1", kCFStringEncodingUTF8);
+    CFStringRef account = CFStringCreateWithCString(kCFAllocatorDefault,
+        fingerprint, kCFStringEncodingUTF8);
+    if (!service || !account) {
+        if (service) CFRelease(service);
+        if (account) CFRelease(account);
+        return NULL;
+    }
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!query) {
+        CFRelease(service);
+        CFRelease(account);
+        return NULL;
+    }
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, service);
+    CFDictionarySetValue(query, kSecAttrAccount, account);
+    if (!return_data) {
+        CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly);
+    }
+    if (return_data) {
+        CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+        CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+    }
+    CFRelease(service);
+    CFRelease(account);
+    return query;
+}
+#endif
+
+static napi_value credential_store_set(napi_env env, napi_callback_info info) {
+    napi_value argv[2];
+    size_t argc = 2;
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc != 2)
+        return throw_type(env, "credentialStoreSet expects a bundle fingerprint and 32-byte DEK.");
+    char *fingerprint = NULL;
+    if (!get_utf8_string(env, argv[0], &fingerprint, 64u)) return NULL;
+    uint8_t *dek = NULL;
+    size_t dek_len = 0;
+    if (!get_buffer(env, argv[1], &dek, &dek_len, "DEK")) {
+        jsc_secure_zero(fingerprint, strlen(fingerprint));
+        free(fingerprint);
+        return NULL;
+    }
+    if (!valid_bundle_fingerprint(fingerprint) || dek_len != 32u) {
+        jsc_secure_zero(fingerprint, strlen(fingerprint));
+        free(fingerprint);
+        return throw_type(env, "Credential-store inputs are invalid.");
+    }
+
+    bool stored = false;
+#if defined(_WIN32)
+    wchar_t *target = credential_target_name(fingerprint);
+    if (target) {
+        CREDENTIALW credential;
+        memset(&credential, 0, sizeof(credential));
+        credential.Type = CRED_TYPE_GENERIC;
+        credential.TargetName = target;
+        credential.CredentialBlobSize = (DWORD)dek_len;
+        credential.CredentialBlob = (LPBYTE)dek;
+        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        credential.UserName = L"JSCloak";
+        stored = CredWriteW(&credential, 0) ? true : false;
+        jsc_secure_zero(target, (wcslen(target) + 1u) * sizeof(wchar_t));
+        free(target);
+    }
+#elif defined(__APPLE__)
+    CFMutableDictionaryRef query = keychain_query(fingerprint, false);
+    CFMutableDataRef secret = CFDataCreateMutable(kCFAllocatorDefault, (CFIndex)dek_len);
+    if (secret) CFDataAppendBytes(secret, dek, (CFIndex)dek_len);
+    if (query && secret && CFDataGetLength(secret) == (CFIndex)dek_len) {
+        CFDictionarySetValue(query, kSecValueData, secret);
+        OSStatus status = SecItemAdd(query, NULL);
+        if (status == errSecDuplicateItem) {
+            CFDictionaryRemoveValue(query, kSecValueData);
+            CFMutableDictionaryRef update = CFDictionaryCreateMutable(
+                kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            if (update) {
+                CFDictionarySetValue(update, kSecValueData, secret);
+                status = SecItemUpdate(query, update);
+                CFRelease(update);
+            }
+        }
+        stored = status == errSecSuccess;
+    }
+    if (query) CFDictionaryRemoveValue(query, kSecValueData);
+    if (secret) {
+        UInt8 *secret_bytes = CFDataGetMutableBytePtr(secret);
+        CFIndex secret_length = CFDataGetLength(secret);
+        if (secret_bytes && secret_length > 0) jsc_secure_zero(secret_bytes, (size_t)secret_length);
+        CFRelease(secret);
+    }
+    if (query) CFRelease(query);
+#endif
+    jsc_secure_zero(fingerprint, strlen(fingerprint));
+    free(fingerprint);
+    return make_boolean(env, stored);
+}
+
+static napi_value credential_store_get(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    size_t argc = 1;
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc != 1)
+        return throw_type(env, "credentialStoreGet expects a bundle fingerprint.");
+    char *fingerprint = NULL;
+    if (!get_utf8_string(env, argv[0], &fingerprint, 64u)) return NULL;
+    if (!valid_bundle_fingerprint(fingerprint)) {
+        jsc_secure_zero(fingerprint, strlen(fingerprint));
+        free(fingerprint);
+        return throw_type(env, "Credential-store fingerprint is invalid.");
+    }
+
+    napi_value result = NULL;
+#if defined(_WIN32)
+    wchar_t *target = credential_target_name(fingerprint);
+    if (target) {
+        PCREDENTIALW credential = NULL;
+        if (CredReadW(target, CRED_TYPE_GENERIC, 0, &credential)) {
+            if (credential->CredentialBlobSize == 32u && credential->CredentialBlob != NULL) {
+                uint8_t *output = NULL;
+                result = make_buffer(env, 32u, &output);
+                if (!result) {
+                    if (credential->CredentialBlobSize > 0) {
+                        jsc_secure_zero(credential->CredentialBlob, credential->CredentialBlobSize);
+                    }
+                    CredFree(credential);
+                    jsc_secure_zero(target, (wcslen(target) + 1u) * sizeof(wchar_t));
+                    free(target);
+                    jsc_secure_zero(fingerprint, strlen(fingerprint));
+                    free(fingerprint);
+                    return NULL;
+                }
+                memcpy(output, credential->CredentialBlob, 32u);
+            }
+            if (credential->CredentialBlob != NULL && credential->CredentialBlobSize > 0) {
+                jsc_secure_zero(credential->CredentialBlob, credential->CredentialBlobSize);
+            }
+            CredFree(credential);
+        } else if (GetLastError() != ERROR_NOT_FOUND) {
+            jsc_secure_zero(target, (wcslen(target) + 1u) * sizeof(wchar_t));
+            free(target);
+            jsc_secure_zero(fingerprint, strlen(fingerprint));
+            free(fingerprint);
+            return throw_error(env, "Windows Credential Manager could not read the protected key.");
+        }
+        jsc_secure_zero(target, (wcslen(target) + 1u) * sizeof(wchar_t));
+        free(target);
+    }
+#elif defined(__APPLE__)
+    CFMutableDictionaryRef query = keychain_query(fingerprint, true);
+    if (query) {
+        CFTypeRef data = NULL;
+        OSStatus status = SecItemCopyMatching(query, &data);
+        if (status == errSecSuccess && data && CFGetTypeID(data) == CFDataGetTypeID()) {
+            CFIndex length = CFDataGetLength((CFDataRef)data);
+            if (length == 32) {
+                uint8_t *output = NULL;
+                result = make_buffer(env, 32u, &output);
+                if (!result) {
+                    CFRelease(data);
+                    CFRelease(query);
+                    jsc_secure_zero(fingerprint, strlen(fingerprint));
+                    free(fingerprint);
+                    return NULL;
+                }
+                memcpy(output, CFDataGetBytePtr((CFDataRef)data), 32u);
+            }
+        } else if (status != errSecItemNotFound) {
+            if (data) CFRelease(data);
+            CFRelease(query);
+            jsc_secure_zero(fingerprint, strlen(fingerprint));
+            free(fingerprint);
+            return throw_error(env, "macOS Keychain could not read the protected key.");
+        }
+        if (data) CFRelease(data);
+        CFRelease(query);
+    }
+#endif
+    jsc_secure_zero(fingerprint, strlen(fingerprint));
+    free(fingerprint);
+    if (result) return result;
+    napi_get_null(env, &result);
+    return result;
+}
+
+static napi_value credential_store_delete(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    size_t argc = 1;
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc != 1)
+        return throw_type(env, "credentialStoreDelete expects a bundle fingerprint.");
+    char *fingerprint = NULL;
+    if (!get_utf8_string(env, argv[0], &fingerprint, 64u)) return NULL;
+    if (!valid_bundle_fingerprint(fingerprint)) {
+        jsc_secure_zero(fingerprint, strlen(fingerprint));
+        free(fingerprint);
+        return throw_type(env, "Credential-store fingerprint is invalid.");
+    }
+
+    bool deleted = false;
+#if defined(_WIN32)
+    wchar_t *target = credential_target_name(fingerprint);
+    if (target) {
+        deleted = CredDeleteW(target, CRED_TYPE_GENERIC, 0) ? true : false;
+        if (!deleted && GetLastError() == ERROR_NOT_FOUND) deleted = false;
+        jsc_secure_zero(target, (wcslen(target) + 1u) * sizeof(wchar_t));
+        free(target);
+    }
+#elif defined(__APPLE__)
+    CFMutableDictionaryRef query = keychain_query(fingerprint, false);
+    if (query) {
+        OSStatus status = SecItemDelete(query);
+        deleted = status == errSecSuccess;
+        CFRelease(query);
+    }
+#endif
+    jsc_secure_zero(fingerprint, strlen(fingerprint));
+    free(fingerprint);
+    return make_boolean(env, deleted);
+}
+
+
 static napi_value init(napi_env env, napi_value exports) {
     napi_property_descriptor properties[] = {
         { "aeadEncrypt", NULL, aead_encrypt, NULL, NULL, NULL, napi_default, NULL },
@@ -336,6 +627,9 @@ static napi_value init(napi_env env, napi_value exports) {
         { "hpkeOpen", NULL, hpke_open, NULL, NULL, NULL, napi_default, NULL },
         { "x25519Public", NULL, x25519_public, NULL, NULL, NULL, napi_default, NULL },
         { "wipe", NULL, wipe_buffer, NULL, NULL, NULL, napi_default, NULL },
+        { "credentialStoreSet", NULL, credential_store_set, NULL, NULL, NULL, napi_default, NULL },
+        { "credentialStoreGet", NULL, credential_store_get, NULL, NULL, NULL, napi_default, NULL },
+        { "credentialStoreDelete", NULL, credential_store_delete, NULL, NULL, NULL, napi_default, NULL },
     };
     if (napi_define_properties(env, exports,
             sizeof(properties) / sizeof(properties[0]), properties) != napi_ok)

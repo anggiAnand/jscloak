@@ -24,6 +24,7 @@ function tempDir() {
 
 function runArtifact(file, key) {
   return spawnSync(process.execPath, [file], {
+    detached: true,
     cwd: path.dirname(file),
     encoding: "utf8",
     timeout: 60000,
