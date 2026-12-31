@@ -459,5 +459,3 @@ module.exports = {
   openPayload,
   openPayloadWithDek,
 };
-
-[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]
