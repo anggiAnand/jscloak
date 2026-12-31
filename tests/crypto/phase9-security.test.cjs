@@ -417,7 +417,7 @@ test("[PHASE-9][VM-01] fallback and WASM up-level access fail closed when a pare
   assert.match(wasmTemplate, /while \(d-- > 0 && e\) e = e\.p;/);
   assert.match(wasmTemplate, /if \(!e \|\| !e\.sl \|\| s >= e\.sl\.length\) throw new Error\("E0"\);/);
   assert.match(wasmTemplate, /W_TRY_END_PUSH\(h_get_slot\(ctx->env_h, d, s\)\);/);
-  assert.match(wasmTemplate, /int32_t r = h_get_slot\(env_h, d, s\);\n      CHECK_WERR\(\);/);
+  assert.match(wasmTemplate, /int32_t r = h_get_slot\(env_h, d, s\);\r?\n      CHECK_WERR\(\);/);
   malformed.fill(0);
   malformedSet.fill(0);
   getUp.fill(0);
