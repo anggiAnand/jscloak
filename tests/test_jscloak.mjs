@@ -19,6 +19,7 @@ import "./crypto/phase6-eligibility.test.cjs";
 import "./crypto/phase7-runtime-integration.test.cjs";
 import "./crypto/phase7-hardening.test.cjs";
 import "./crypto/phase8-intermediate.test.cjs";
+import "./crypto/phase8-credential-ux.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);

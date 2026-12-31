@@ -29,6 +29,7 @@ function tempDir() {
 
 function runArtifact(file, env = {}) {
   return spawnSync(process.execPath, [file], {
+    detached: true,
     cwd: path.dirname(file),
     encoding: "utf8",
     timeout: 90000,
@@ -128,6 +129,10 @@ test("[PHASE-8/L5] crypto linker flags match platform VM addon hardening and cus
   assert.ok(macos.includes("-bundle"));
   assert.ok(macos.includes("-undefined"));
   assert.ok(macos.includes("dynamic_lookup"));
+  assert.ok(macos.includes("-framework"));
+  assert.ok(macos.includes("Security"));
+  assert.ok(macos.includes("CoreFoundation"));
+  assert.ok(windows.includes("-ladvapi32"));
 
   const env = buildEnvironmentForLinker("/opt/llvm/bin/wasm-ld", { PATH: "/usr/bin", MARKER: "yes" });
   assert.equal(env.PATH, `/opt/llvm/bin${path.delimiter}/usr/bin`);
@@ -346,5 +351,5 @@ test("[PHASE-8/M6] invalid .json source is rejected at build time rather than em
 test("[PHASE-8/L2] portable source injection uses literal replacement callbacks", () => {
   const source = fs.readFileSync(path.join(ROOT, "src", "runtime", "minimal_crypto_loader_portable.js"), "utf8");
   const callbackReplacements = source.match(/\.replace\("__JSC_[^"]+", \(\) =>/g) || [];
-  assert.equal(callbackReplacements.length, 8, "all generated source and binary substitutions must use callback replacers");
+  assert.equal(callbackReplacements.length, 11, "all generated source and binary substitutions must use callback replacers");
 });

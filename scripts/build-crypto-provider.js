@@ -47,11 +47,12 @@ function findCompiler() {
 
 function buildLinkArgs(platform, nodeLibFile = null) {
   if (platform === "darwin") {
-    return ["-bundle", "-undefined", "dynamic_lookup", "-Wl,-dead_strip"];
+    return ["-bundle", "-undefined", "dynamic_lookup", "-Wl,-dead_strip",
+      "-framework", "Security", "-framework", "CoreFoundation"];
   }
   if (platform === "win32") {
     if (!nodeLibFile) throw new Error("node.lib was not found; set NODE_LIB_FILE or NODE_LIB_DIR.");
-    return ["-shared", "-Wl,--gc-sections", "-Wl,--exclude-all-symbols", nodeLibFile];
+    return ["-shared", "-Wl,--gc-sections", "-Wl,--exclude-all-symbols", nodeLibFile, "-ladvapi32"];
   }
   return ["-shared", "-fPIC", "-Wl,--gc-sections", "-Wl,-s"];
 }

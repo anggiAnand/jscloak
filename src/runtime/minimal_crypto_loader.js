@@ -29,6 +29,9 @@ function buildMinimalCryptoLoader({
   const envelopeSource = fs.readFileSync(path.join(ROOT, "src", "crypto", "envelope.js"), "utf8");
   const cryptoSource = fs.readFileSync(path.join(ROOT, "src", "crypto", "crypto.js"), "utf8");
   const lockedPayloadSource = fs.readFileSync(path.join(ROOT, "src", "crypto", "locked_payload.js"), "utf8");
+  const promptSource = fs.readFileSync(path.join(ROOT, "src", "runtime", "credential_prompt.js"), "utf8");
+  const storeSource = fs.readFileSync(path.join(ROOT, "src", "runtime", "credential_store.js"), "utf8");
+  const flowSource = fs.readFileSync(path.join(ROOT, "src", "runtime", "credential_flow.js"), "utf8");
   const sealedB64 = sealedEnvelope.toString("base64");
   const providerB64 = cryptoProviderBytes.toString("base64");
 
@@ -40,6 +43,8 @@ var _cr = require("node:crypto");
 var _fs = require("node:fs");
 var _os = require("node:os");
 var _path = require("node:path");
+var _tty = require("node:tty");
+var _childProcess = require("node:child_process");
 
 var _cryptoEnvelope = (function() {
   var module = { exports: {} };
@@ -72,6 +77,37 @@ var _lockedPayload = (function() {
     throw new Error("E0");
   };
   ${lockedPayloadSource}
+  return module.exports;
+})();
+
+var _credentialPrompt = (function() {
+  var module = { exports: {} };
+  var exports = module.exports;
+  var require = function(id) {
+    if (id === "node:fs") return _fs;
+    if (id === "node:tty") return _tty;
+    throw new Error("E0");
+  };
+  ${promptSource}
+  return module.exports;
+})();
+
+var _credentialStore = (function() {
+  var module = { exports: {} };
+  var exports = module.exports;
+  var require = function(id) {
+    if (id === "node:crypto") return _cr;
+    if (id === "node:child_process") return _childProcess;
+    throw new Error("E0");
+  };
+  ${storeSource}
+  return module.exports;
+})();
+
+var _credentialFlow = (function() {
+  var module = { exports: {} };
+  var exports = module.exports;
+  ${flowSource}
   return module.exports;
 })();
 
@@ -121,118 +157,36 @@ function _loadNativeAddon(bytes, label) {
   }
 }
 
-function _credentialInputError(message) {
-  var error = new Error(message);
-  error.code = "ERR_JSCLOAK_CREDENTIAL_INPUT";
-  return error;
-}
-
-function _decodeBase64Url(value, expectedLength, label) {
-  if (typeof value !== "string" ||
-      value.length !== Math.ceil(expectedLength * 8 / 6) ||
-      !/^[A-Za-z0-9_-]+$/.test(value)) {
-    throw _credentialInputError(label + " must be unpadded base64url of the expected length.");
-  }
-  var decoded = Buffer.from(value, "base64url");
-  if (decoded.length !== expectedLength || decoded.toString("base64url") !== value) {
-    decoded.fill(0);
-    throw _credentialInputError(label + " has an invalid byte length or encoding.");
-  }
-  return decoded;
-}
-
-function _getCredentials(keyMode) {
-  if (keyMode === _cryptoEnvelope.KEY_MODE_SYMMETRIC) {
-    var keyValue = process.env[${JSON.stringify(keyEnv)}];
-    if (keyValue === undefined) {
-      throw _credentialInputError("Set ${keyEnv} to the 32-byte base64url recovery key.");
-    }
-    return { mode: "key", key: _decodeBase64Url(keyValue, 32, ${JSON.stringify(keyEnv)}) };
-  }
-
-  if (keyMode === _cryptoEnvelope.KEY_MODE_PASSWORD) {
-    var passwordValue = process.env.JSCLOAK_PASSWORD;
-    if (passwordValue === undefined) {
-      throw _credentialInputError("Set JSCLOAK_PASSWORD to the passphrase for this artifact.");
-    }
-    var passwordLength = Buffer.byteLength(passwordValue, "utf8");
-    if (passwordLength < 1 || passwordLength > 1024) {
-      throw _credentialInputError("JSCLOAK_PASSWORD must encode to 1–1024 UTF-8 bytes.");
-    }
-    var password = Buffer.from(passwordValue, "utf8");
-    return { mode: "password", password: password };
-  }
-
-  if (keyMode === _cryptoEnvelope.KEY_MODE_RECIPIENTS) {
-    var privateKeyValue = process.env.JSCLOAK_PRIVATE_KEYS;
-    if (privateKeyValue === undefined) {
-      throw _credentialInputError("Set JSCLOAK_PRIVATE_KEYS to a JSON array of base64url X25519 private keys.");
-    }
-    if (Buffer.byteLength(privateKeyValue, "utf8") > 4096) {
-      throw _credentialInputError("JSCLOAK_PRIVATE_KEYS exceeds the 4096-byte limit.");
-    }
-    var encodedKeys;
-    try { encodedKeys = JSON.parse(privateKeyValue); } catch (_) {
-      throw _credentialInputError("JSCLOAK_PRIVATE_KEYS must be a JSON array.");
-    }
-    if (!Array.isArray(encodedKeys) || encodedKeys.length < 1 || encodedKeys.length > 16) {
-      throw _credentialInputError("JSCLOAK_PRIVATE_KEYS must contain between 1 and 16 keys.");
-    }
-    var privateKeys = [];
-    try {
-      for (var i = 0; i < encodedKeys.length; i++) {
-        privateKeys.push(_decodeBase64Url(encodedKeys[i], 32, "recipient private key"));
-      }
-    } catch (error) {
-      for (var j = 0; j < privateKeys.length; j++) privateKeys[j].fill(0);
-      throw error;
-    }
-    return { mode: "recipients", privateKeys: privateKeys };
-  }
-
-  throw new Error("Unsupported protected-artifact credential mode.");
-}
-
-function _wipeCredentials(credentials) {
-  if (!credentials) return;
-  if (Buffer.isBuffer(credentials.key)) credentials.key.fill(0);
-  if (Buffer.isBuffer(credentials.password)) credentials.password.fill(0);
-  if (Array.isArray(credentials.privateKeys)) {
-    for (var i = 0; i < credentials.privateKeys.length; i++) {
-      if (Buffer.isBuffer(credentials.privateKeys[i])) credentials.privateKeys[i].fill(0);
-    }
-  }
-}
-
-function _openArtifact(sealed, provider) {
-  var parsed = _cryptoEnvelope.parseEnvelope(sealed);
-  var credentials = _getCredentials(parsed.keyMode);
-  try {
-    return _cryptoApi.openPayload(sealed, credentials, provider);
-  } finally {
-    _wipeCredentials(credentials);
-  }
-}
-
-function _run() {
+async function _run() {
   if (process.platform !== ${JSON.stringify(target.platform)} ||
       process.arch !== ${JSON.stringify(target.arch)}) {
     throw new Error("This protected artifact targets a different platform or architecture.");
   }
 
   var _providerBytes = Buffer.from(${JSON.stringify(providerB64)}, "base64");
-  var _provider = _loadNativeAddon(_providerBytes, "crypto_provider");
-  _providerBytes.fill(0);
+  var _provider;
+  try { _provider = _loadNativeAddon(_providerBytes, "crypto_provider"); }
+  finally { _providerBytes.fill(0); }
 
   var _sealed = Buffer.from(${JSON.stringify(sealedB64)}, "base64");
   var _opened;
   try {
-    _opened = _openArtifact(_sealed, _provider);
+    var _flags = _credentialFlow.parseRuntimeFlags(process.argv);
+    _opened = await _credentialFlow.resolveCredential({
+      sealed: _sealed,
+      provider: _provider,
+      cryptoApi: _cryptoApi,
+      envelope: _cryptoEnvelope,
+      prompt: _credentialPrompt,
+      store: _credentialStore,
+      keyEnv: ${JSON.stringify(keyEnv)},
+      flags: _flags
+    });
+    if (_opened.forgotten) return undefined;
   } catch (error) {
-    if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") {
-      throw new Error("Unable to unlock: the credential is invalid or the protected payload is damaged.");
-    }
+    if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") throw error;
     if (error && error.code === "ERR_JSCLOAK_CREDENTIAL_INPUT") throw error;
+    if (error && error.code === "ERR_JSCLOAK_PROMPT_CANCELLED") throw error;
     throw new Error("Invalid protected artifact.");
   } finally {
     _sealed.fill(0);
@@ -307,7 +261,20 @@ function _run() {
   return _requireModule(_meta.entryId);
 }
 
-module.exports = _run();
+var _execution = _run();
+if (require.main === module) {
+  _execution.catch(function(error) {
+    if (error && error.code === "ERR_JSCLOAK_PROMPT_CANCELLED") {
+      process.stderr.write("[jscloak] Credential prompt cancelled." + String.fromCharCode(10));
+      process.exitCode = error.signal === "SIGINT" ? 130 : (error.signal === "SIGTERM" ? 143 : 1);
+      return;
+    }
+    process.stderr.write((error && error.message ? error.message : "Invalid protected artifact.") + String.fromCharCode(10));
+    process.exitCode = 1;
+  });
+} else {
+  module.exports = _execution;
+}
 `;
 }
 

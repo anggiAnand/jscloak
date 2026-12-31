@@ -476,7 +476,22 @@ function protectProject(entryFile, outputFile, options = {}) {
     const portableLocked = effectiveProfile === "portable";
     let provider;
     let providerBytes;
+    let credentialProviderBytes = null;
     if (portableLocked) {
+      // Portable artifacts keep the crypto helper freestanding. A matching
+      // optional native addon supplies Windows/macOS OS credential-store APIs;
+      // Linux uses Secret Service through secret-tool. Failure to build this
+      // optional adapter never blocks portable artifact creation.
+      if (process.platform === "win32" || process.platform === "darwin") {
+        try {
+          if (!fs.existsSync(CRYPTO_PROVIDER_OUTPUT)) buildCryptoProvider();
+          credentialProviderBytes = fs.readFileSync(CRYPTO_PROVIDER_OUTPUT);
+        } catch (error) {
+          if (!quiet) {
+            console.error("[!] Notice: native OS credential-store adapter unavailable for this build; --remember may be unavailable on this platform.");
+          }
+        }
+      }
       // The crypto helper is independent of the optional WASM VM tier. It is
       // retained for password/recipient unlock even when --no-wasm is used.
       ensureCryptoWasmProvider();
@@ -556,6 +571,7 @@ function protectProject(entryFile, outputFile, options = {}) {
         Object.assign(lockedParams, {
           runtimeProfile: "portable",
           cryptoWasmProviderBytes: providerBytes,
+          credentialProviderBytes,
           vmOpcodes: vmResult.opcodes,
           wasmImportMap: wasmResult ? wasmResult.importMap : null,
           hasWasmVm: Boolean(wasmResult && wasmResult.wasmBytes),
@@ -581,6 +597,7 @@ function protectProject(entryFile, outputFile, options = {}) {
       }
       if (payload) provider.wipe(payload);
       provider.wipe(providerBytes);
+      if (Buffer.isBuffer(credentialProviderBytes)) provider.wipe(credentialProviderBytes);
       if (nativeResult && Buffer.isBuffer(nativeResult.nodeBytes)) provider.wipe(nativeResult.nodeBytes);
       if (wasmResult && Buffer.isBuffer(wasmResult.wasmBytes)) provider.wipe(wasmResult.wasmBytes);
       if (vmResult && Buffer.isBuffer(vmResult.vmImage)) provider.wipe(vmResult.vmImage);

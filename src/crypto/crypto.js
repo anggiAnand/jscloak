@@ -299,7 +299,7 @@ function unlockFailure() {
   return error;
 }
 
-function openPayload(input, credentials, provider) {
+function openPayload(input, credentials, provider, options = {}) {
   requireProvider(provider);
   const parsed = parseEnvelope(input); // Structural errors remain distinct from authentication errors.
   const requestedMode = normalizeKeyMode(credentials, false);
@@ -378,6 +378,44 @@ function openPayload(input, credentials, provider) {
     const plaintext = provider.aeadDecrypt(
       dek, parsed.payloadNonce, parsed.header, parsed.ciphertextAndTag
     );
+    const result = {
+      plaintext,
+      metadata: Object.freeze({
+        bundleId: Buffer.from(parsed.bundleId),
+        vmFormatVersion: parsed.vmFormatVersion,
+        keyMode: parsed.keyMode,
+      }),
+    };
+    if (options && options.includeDek === true) {
+      // The opt-in copy transfers to the caller; the working DEK is still
+      // wiped by the finally block below.
+      result.dataEncryptionKey = Buffer.from(dek);
+    }
+    return result;
+  } catch (error) {
+    if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") throw error;
+    throw unlockFailure();
+  } finally {
+    wipe(provider, passwordBytes, kek, symmetricKey, dek, ...temporaryPrivateKeys);
+  }
+}
+
+
+function openPayloadWithDek(input, dataEncryptionKey, provider) {
+  requireProvider(provider);
+  const parsed = parseEnvelope(input);
+  let dek = null;
+  try {
+    dek = asBuffer(dataEncryptionKey, "data encryption key", 32);
+    let plaintext;
+    try {
+      plaintext = provider.aeadDecrypt(
+        dek, parsed.payloadNonce, parsed.header, parsed.ciphertextAndTag
+      );
+    } catch {
+      throw unlockFailure();
+    }
+    if (!Buffer.isBuffer(plaintext)) throw unlockFailure();
     return {
       plaintext,
       metadata: Object.freeze({
@@ -390,7 +428,7 @@ function openPayload(input, credentials, provider) {
     if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") throw error;
     throw unlockFailure();
   } finally {
-    wipe(provider, passwordBytes, kek, symmetricKey, dek, ...temporaryPrivateKeys);
+    wipe(provider, dek);
   }
 }
 
@@ -404,4 +442,5 @@ module.exports = {
   sealPayloadWithGeneratedKey,
   sealPayload,
   openPayload,
+  openPayloadWithDek,
 };

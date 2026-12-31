@@ -23,6 +23,7 @@ const APP_MARKER = "JSCLOAK_PHASE5_PRIVATE_SOURCE_MARKER_8c01";
 
 function runArtifact(file, env, timeout = 30000) {
   return spawnSync(process.execPath, [file], {
+    detached: true,
     cwd: path.dirname(file),
     encoding: "utf8",
     env: { ...process.env, ...env },
@@ -90,7 +91,7 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
       assert.equal(source.includes(forbidden), false, "locked artifact contains forbidden launcher component: " + forbidden);
     }
 
-    const openCall = source.indexOf("_opened = _openArtifact(_sealed, _provider);");
+    const openCall = source.indexOf("_opened = await _credentialFlow.resolveCredential({");
     const vmLoadCall = source.indexOf('_runtimeInit = _loadNativeAddon(_bundle.nativeBytes, "locked_runtime");');
     const vmInitCall = source.indexOf("_vmExec = _runtimeInit({");
     assert.ok(openCall >= 0 && vmLoadCall > openCall && vmInitCall > vmLoadCall,
