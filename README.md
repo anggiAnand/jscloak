@@ -190,7 +190,7 @@ npm test
 
 Install the optional TypeScript peer dependency first when running TypeScript integration cases. The suite covers CLI behaviour, transformed program execution, VM semantics, runtime validation, native/WebAssembly integration, secure-zero behaviour under optimization, portable locked runtime-tier selection, and cross-provider cryptographic vectors. `npm run build:crypto-provider` and `npm run build:crypto-wasm-provider` build the native and freestanding WASM cryptographic providers.
 
-The current hosted qualification matrix exercises Ubuntu 24.04, Windows 2022, and macOS 26 on Node.js 22.x and 24.x. [Phase 9 run 52888822268](https://github.com/anggiAnand/jscloak/actions/runs/52888822268) passed all six jobs on the CRLF-portability-corrected Phase 9 revision (`475015d`). The subsequent local M1 zeroization changes are not part of that hosted run; consult the experimental crypto-loader plan for their separate qualification status.
+The current hosted qualification matrix exercises Ubuntu 24.04, Windows 2022, and macOS 26 on Node.js 22.x and 24.x. The integrated encrypted-loader/M1 revision (`ebd2e113`) passed all six jobs in [run 52927751150](https://github.com/anggiAnand/jscloak/actions/runs/52927751150). This qualifies the tested provider build and regression matrix; it does not prove that every process-memory copy, register, or compiler spill is erased. The earlier Phase 9-only baseline is retained in [run 52888822268](https://github.com/anggiAnand/jscloak/actions/runs/52888822268).
 
 When changing compiler or runtime code, add focused regression coverage and run the complete suite. Report platform-specific skips and toolchain limitations accurately.
 
