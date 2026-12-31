@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–9 implemented and locally full-suite-qualified on Arch Linux x86_64 / Node 26.14.0; Phase 9 hosted qualification on the final diff is pending; M1 remains open; Phase 10 remains outstanding
+**Status:** Phases 0–9 implemented and hosted-qualified; Phase 9 final six-job matrix passed on commit `475015d` (run `52888822268`). M1 source-level and WASM stack cleanup is implemented locally and passes 146/146 tests on Arch Linux / Node 26.14.0, but M1 remains open pending its own hosted matrix and residual review. Phase 10 documentation is substantially drafted locally; final diff review and acceptance remain open.
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -32,7 +32,7 @@
 - **Initial six-job run `52805220960`:** Ubuntu 24.04 / Node 22 and 24 and macOS 26 / Node 24 passed. Both Windows jobs built the native and WASM providers successfully and completed 109 tests with two Linux-only skips; their sole failure was the new L5 test asserting a POSIX `:` PATH separator on Windows, where Node correctly uses `;`. The regression now compares against `path.delimiter`; the focused Phase 7.4 suite passes 11/11 after this correction. macOS / Node 22 was still queued when this record was updated. Hosted qualification remains pending until the corrected commit's six jobs complete.
 - **Remaining implementation boundary:** Interactive TTY credential handling, bounded retries, and remember/forget OS credential storage (Phase 8) remain outstanding.
 - **Post-Phase 7.4 envelope bound follow-up — implemented locally.** `toEnvelopeBuffer` now checks the intrinsic typed-array byte length against both the minimum envelope size and the maximum accepted size before creating a Buffer view or copying a non-Buffer `Uint8Array`. The prior oversized-view test used a subclass getter and did not exercise the intrinsic length; it was replaced with a genuine typed-array regression that verifies no `Buffer.from` wrapping/copy occurs on rejection. Focused Phase 3/4 tests passed 18/18; the full local suite passed 112/112, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0.
-- **M1 layout audit — still open.** Inspection of the local Clang/LLD 23.1.5 WASM provider build (1 MiB configured stack) with temporary linker-symbol exports reported `__stack_pointer = 0x100000` and `__data_end = __heap_base = 0x100100`, with 2 MiB initial linear memory. This local layout is stack-first; it does not justify relying on an unbounded `w_reset()` wipe or on the same layout across all CI linker versions. HPKE `ctx_key`, `ctx_nonce`, and `ctx_exporter` are live context outputs from `setupBaseS`/`setupBaseR` and must remain intact until `sealBase`/`openBase` finish their AEAD operation. A complete M1 closure still requires source-level cleanup on every exit path and coverage of lower-level Curve25519, SHA-256, ChaCha20, and Poly1305 frames; no speculative stack wipe was added.
+- **M1 layout audit — initial assessment before the 2026-12-31 implementation.** Inspection of the local Clang/LLD 23.1.5 WASM provider build (1 MiB configured stack) with temporary linker-symbol exports reported `__stack_pointer = 0x100000` and `__data_end = __heap_base = 0x100100`, with 2 MiB initial linear memory. At that point the layout evidence alone did not justify relying on an unbounded `w_reset()` wipe or assuming the same layout across CI linker versions, so no stack wipe had yet been added. The subsequent M1 implementation explicitly exports and validates `__heap_base`, verifies the no-import contract, and wipes only the fixed stack-first 1 MiB region after the exported call returns. HPKE `ctx_key`, `ctx_nonce`, and `ctx_exporter` remain live until `sealBase`/`openBase` finish their AEAD operation; the later implementation clears them at that lifetime boundary. Current evidence and residual caveats are recorded in the 2026-12-31 M1 execution record below.
 
 - **Phase 8 — Credential UX, remember/forget, and cleanup implemented locally.** Both minimal loader profiles now resolve credentials through one shared flow: mode-specific environment credentials are removed from process.env before application execution; JSCLOAK_KEY and custom --key-env remain supported; absent credentials use hidden input through the controlling terminal rather than stdin/stdout; the prompt shows a public bundle fingerprint and mode-specific format hint; wrong credentials receive at most two interactive retries and collapse to the generic unlock error. --remember asks after successful authentication and stores only the 32-byte DEK; --forget deletes the bundle-specific entry and exits before VM loading. Linux uses Secret Service via secret-tool with the credential transported over stdin; Windows uses Credential Manager; macOS uses Keychain with a device-only accessibility class. Missing OS credential storage never falls back to a file and does not block use of the credential already acquired. Accessible credential/DEK buffers are cleared on cleanup paths. No keyfile, stdin credential transport, arbitrary fd, or --unlock mode was added.
 - **Phase 8 verification:** 14 focused credential UX tests passed, including bounded retries, generic authentication failure, environment cleanup, DEK-copy ownership, TTY raw-mode restoration on success/overlength/Ctrl-C, Linux Secret Service transport/no-file-fallback, cross-platform store adapter contract, piped application stdin/stdout preservation, and --forget exiting before application execution. Focused Phase 5/7 loader/runtime and Phase 7.4 intermediate groups passed (21/21 and 11/11 respectively). Full npm test passed **126/126, 0 failed, 0 skipped, 0 TODO** on Arch Linux x86_64 / Node 26.14.0. The Linux native provider was rebuilt successfully; the Windows credential-store C branch also compiled locally to an x86-64 COFF object with MinGW. The six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 hosted matrix remains the qualification gate for actual platform-specific SDK/linker builds.
@@ -41,14 +41,21 @@
 - **Phase 9 — Confirmed VM boundary defects fixed.** Operand-stack underflow checks now run in native handler dispatch, native baseline dispatch, WASM handler dispatch, WASM baseline dispatch, and the JavaScript fallback. The regression corpus exercises every stack-consuming opcode against native and WASM in both vmHardening off and standard modes, plus the fallback. Up-level lexical accesses now reject missing parent frames and out-of-range parent slots consistently across tiers. This work protects the VM execution operand stack; it is not the HACL/WASM provider-stack zeroization work tracked by M1.
 - **Phase 9 — Parser, format, and cleanup hardening.** The VM image parser now uses intrinsic typed-array dimensions, rejects oversized byte views before copying, and parses from a stable snapshot. The serializer rejects invalid constant tags/types, unsupported numeric widths, invalid function dimensions, and images over the format limit rather than silently truncating fields. Locked manifest module/function identifiers are bounded to their encoded widths. UTF-8 leading U+FEFF is preserved across VM, WASM, and AST constant decoding. Crypto open paths validate provider plaintext lengths and wipe untransferred plaintext; WASM provider outputs are wiped on copy/reset failure, and input policy limits are enforced before copying. The portable fallback clears the original decrypted VM image after building its own parser snapshot and clears packaged runtime buffers after tier selection, including incompatible tiers.
 - **Phase 9 verification:** the dedicated security suite contains 17 tests. Its deterministic parser mutation corpus performs 8,000 envelope, 8,000 locked-payload, and 5,000 VM-image mutations; cryptographic differential coverage includes 128 AEAD cases and 32 HPKE cases. The focused Phase 3/VM + Phase 9 run passed 22/22; the Phase 7 runtime + Phase 8 credential UX + Phase 9 integration run passed 38/38. Full npm test passed 143/143, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0. The final portable-loader cleanup adjustment was subsequently rechecked in the 38-test integration run. Clang static analysis completed without findings in src/crypto/provider_napi.c and src/crypto/crypto_provider_wasm.c; JavaScript syntax and git diff --check passed. A temporary-lockfile npm audit reported zero advisories; the package declares no runtime dependencies.
-- **Phase 9 hosted qualification boundary:** GitHub Actions run 52870016417 is for pre-Phase-9 commit 33fbc1e2c563e4b4f0e936277f73b06ca1258340ee43777c2367a3f8bdbed3e2, not the current uncommitted Phase 9 diff. Ubuntu 24.04 and Windows 2022 passed on Node 22/24; macOS 26 / Node 22 passed after rerun; the first macOS 26 / Node 24 attempt was cancelled by runner infrastructure and a retry for this same pre-Phase-9 commit is currently queued. This is partial pre-Phase-9 platform evidence only. The current Phase 9 diff still requires a hosted matrix run before platform qualification can be claimed.
-- **Residual limitations retained:** the mutational parser harness is deterministic and seeded, not a coverage-guided libFuzzer/AFL campaign. Complete upstream HACL/Monocypher suites and HPKE mode/sequence progression still require separate qualification. M1 (HACL intermediate stack temporaries and the WASM shadow stack) remains explicitly open and unproven; no broad stack wipe was introduced. Phase 10 documentation and experimental closure remain outstanding.
+- **Initial Phase 9 hosted qualification boundary — superseded by the final run below:** GitHub Actions run `52870016417` was for pre-Phase-9 commit `33fbc1e...`, not the new Phase 9 diff. It provided partial baseline platform evidence only. A subsequent final-diff matrix on the CRLF-corrected Phase 9 revision `475015d` passed all six Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 jobs in run `52888822268`, as recorded immediately below. Do not use the earlier run as Phase 9 qualification evidence.
+- **Residual limitations recorded at Phase 9 closure:** the mutational parser harness is deterministic and seeded, not a coverage-guided libFuzzer/AFL campaign. Complete upstream HACL/Monocypher suites and HPKE mode/sequence progression still require separate qualification. At that Phase 9 checkpoint, M1 remained unimplemented and open; its subsequent local source/stack cleanup work and the remaining hosted gate are recorded below.
 
-- **Phase 10 boundary:** User-facing and maintainer documentation, final experimental review, and merge readiness remain outstanding.
+- **Phase 10 boundary at Phase 9 closure:** user-facing and maintainer documentation, final experimental review, and merge readiness remained outstanding. Documentation has since been drafted locally; complete cross-check and M1 CI remain open.
+
+- **Phase 9 final hosted qualification — complete.** The Windows failures on the first Phase 9 run were caused by an LF-only source-regex assertion in the test harness; the generated native/WASM runtime tests had passed. The assertion now accepts both LF and CRLF. Corrected commit `475015dbdd61071c9009ffbc85f606477d2f59099339451b72cc1e293f0e6495` passed all six required GitHub Actions jobs in [run 52888822268](https://github.com/anggiAnand/jscloak/actions/runs/52888822268): Ubuntu 24.04, Windows 2022, and macOS 26 on Node.js 22.x and 24.x. Phase 9 is hosted-qualified for that exact commit and is closed.
+- **M1 — source-level cleanup implemented locally; acceptance remains open.** Added reviewed secure-zero calls to the selected HACL SHA-256, SHA-256 HMAC/HKDF, X25519/Curve25519, ChaCha20, ChaCha20-Poly1305/Poly1305, and HPKE paths. Cleanup includes invalid-DH exits, standalone SHA-256 and Poly1305 streaming APIs, owned streaming state on free, copied digest states, Monocypher Argon2's indexing block, and provider-owned Argon2 workspaces. HPKE `ctx_key`, `ctx_nonce`, and `ctx_exporter` are kept alive through AEAD and cleared only after their last use, including failure paths. No wipe is performed over a live C frame.
+- **M1 — bounded WASM stack cleanup implemented locally.** The crypto-only helper is linked `--stack-first` with a fixed 1 MiB stack and exports mutable `__stack_pointer`. The actual local module has no imports; the adapter validates the initial stack-pointer contract and exported `__heap_base` (strictly above 1 MiB), calls `w_reset()`, then wipes exactly `[0, 1 MiB)` and restores the stack pointer in nested `finally` cleanup after each exported operation. The linker places the data/heap region above the stack and the adapter enforces that boundary at runtime. This is a post-return provider-stack wipe, not a live-frame sweep and not an isolation boundary from host JavaScript. The M1 regression validates stack pointer, heap-base separation, zeroed stack bytes, and no imports on the actual built module.
+- **M1 verification — local only.** Both native and WASM providers rebuild successfully. `tests/crypto/m1-zeroization.test.cjs` passes **3/3**; it checks source cleanup anchors, the real WASM no-import/stack contract after X25519, AEAD, Argon2id, and HPKE success/authentication-failure paths, and bidirectional native↔WASM HPKE interoperability for five non-empty payload sizes. The complete repository suite passed **146/146, 0 failed, 0 skipped, 0 TODO** in **145.59 seconds** on Arch Linux x86_64 / Node 26.14.0. Clang static analysis completed with no diagnostics and exit 0 for ten patched/native provider translation units (six HACL primitives, HMAC, HKDF, Monocypher, and the Node-API provider); the freestanding `crypto_provider_wasm.c` also passed a separate `wasm32-unknown-unknown` target analysis with no diagnostics. The nine patched HACL/Monocypher provider units also compile to Windows x64 COFF objects with MinGW; this is a compile check only, not a full Windows Node-API link/runtime test. The optimized native Linux addon links `explicit_bzero`. These local checks do not qualify the M1 diff on Windows or macOS; a six-job hosted run on the M1 revision is still required.
+- **M1 residual boundary — intentionally open.** Native scalar temporaries, compiler-generated spills, CPU registers, runtime/JIT copies, immutable host strings, swap/crash-dump copies, and plaintext after successful decryption cannot be proven erased by these source changes. No native process-stack scan or live-frame wipe is attempted. The Argon2 workspace and selected explicit array/state lifetimes are cleared, but this is not a proof of whole-process memory erasure. A trap-specific synthetic WASM fixture and broader upstream HACL/Monocypher conformance suites remain additional assurance opportunities, not results claimed by the local tests.
+- **Phase 10 documentation — substantial local draft.** README and SECURITY now describe implemented credential modes, TTY behavior, remember/forget storage, locked-profile distinctions, memory limits, and current M1 caveats. Added [`docs/LOCKED_ARTIFACT_FORMAT.md`](docs/LOCKED_ARTIFACT_FORMAT.md) with the byte-level envelope, credential key envelopes, AAD/domain separation, payload records, runtime, and compatibility notes. `DEVELOPMENT_ROADMAP.md` distinguishes this cryptographic-loader Phase 10 from its separate VM-image-fuzzing Phase 10. Documentation still needs a complete diff/source cross-check and M1 CI evidence before Phase 10 can close.
 
 ## 1. Executive summary
 
-JSCloak will gain an optional cryptographic packaging path that encrypts its serialized VM image and emits a small, dedicated **Minimal Cryptographic Loader**. The loader obtains the credential, recovers the payload encryption key, authenticates and decrypts the complete VM image, and only then initializes the VM interpreter.
+JSCloak now provides an optional cryptographic packaging path that encrypts its serialized VM payload and emits a dedicated **Minimal Cryptographic Loader**. The loader obtains a credential, recovers the payload encryption key, authenticates and decrypts the complete locked payload, and only then parses the payload manifest and initializes an allowed VM tier. Phase 9's exact final revision is hosted-qualified; provider zeroization (M1) and documentation/review closure (Phase 10) remain active work.
 
 The feature is deliberately narrower than a full vault mechanism. Its responsibilities are limited to:
 
@@ -58,11 +65,11 @@ The feature is deliberately narrower than a full vault mechanism. Its responsibi
 4. Handing authenticated plaintext to an allowed VM runtime.
 5. Providing minimal local usability features: environment-variable input, an interactive terminal prompt, optional OS-backed remembering, forgetting, generic authentication errors, bounded retries, and best-effort memory cleanup.
 
-The cryptographic design will use standard primitives. The initial payload AEAD target is **ChaCha20-Poly1305**. Password mode will use **Argon2id**. Recipient mode will use **HPKE according to RFC 9180**, with an X25519/HKDF-SHA256/ChaCha20-Poly1305 suite selected and validated during the dependency spike.
+The implemented construction uses **ChaCha20-Poly1305** for payload and DEK wrapping, **Argon2id** for password-derived wrapping keys, and **RFC 9180 HPKE Base mode** with X25519/HKDF-SHA256/ChaCha20-Poly1305 for recipient wrapping. The selected HACL HPKE API is still documented upstream as experimental, so the dependency status remains an explicit accepted risk.
 
-A fresh random 256-bit Data Encryption Key (DEK) will be generated per protected artifact. The DEK encrypts the VM payload. The selected user credential protects or recovers that DEK. Payload encryption is therefore independent of whether the user chooses a generated key, a passphrase, or recipient public keys.
+A fresh random 256-bit Data Encryption Key (DEK) is generated per protected artifact. The DEK encrypts the locked payload; the selected user credential protects or recovers that DEK. Payload encryption is therefore independent of whether the user chooses a generated recovery key, a passphrase, or recipient public keys.
 
-Every locked build uses a dedicated minimal loader template. It must not include the normal self-decrypting launcher, embedded outer metadata keys, outer metadata decryption machinery, or an AST fallback. For the first version, locked builds are **strict VM-only**: any source content that remains outside the VM causes a clear build failure.
+Every locked build uses a dedicated minimal loader template rather than the normal self-decrypting launcher. The locked artifact excludes embedded outer metadata keys, the ordinary outer metadata decryption machinery, and AST fallback. Locked builds are **strict VM-only**: any executable source content that remains outside the VM causes a clear build failure before artifact emission.
 
 ## 2. Scope and non-goals
 
@@ -873,7 +880,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 **Still open**
 - [ ] Updated six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 CI passes on this Phase 7.3 revision.
-- [ ] Provider-internal HACL stack-temporary zeroization remains unproven and requires a separate upstream source audit or a reviewed vendor patch.
+- [ ] M1 source-level cleanup is implemented locally in the pinned HACL/Monocypher paths, but is not yet hosted-qualified; native scalar/register/compiler-spill erasure remains outside the guarantee. Keep M1 open pending its six-job matrix and final residual review.
 - [ ] Full upstream HACL/Monocypher suites and every HPKE mode/sequence are not covered by the JSCloak-specific vectors.
 
 ---
@@ -901,7 +908,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - Full `npm test` — **112 passed, 0 failed, 0 skipped, 0 TODO** on Arch Linux x86_64 / Node 26.14.0. The updated Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 matrix remains the hosted qualification gate.
 
 **Still open / not claimed resolved**
-- [ ] **M1 — HACL provider stack temporaries:** intermediate HPKE/HMAC/HKDF secrets and the WASM shadow stack are not proven wiped. No broad stack-memory sweep was introduced because it could erase live frames, compiler temporaries, return state, or unrelated data. This needs a bounded provider-level audit and reviewed vendor changes.
+- [ ] **M1 — provider-internal zeroization:** source-level cleanup for selected HACL/Monocypher local arrays and streaming state, HPKE context lifetimes, provider-owned Argon2 workspace, and a bounded post-return 1 MiB WASM stack wipe are implemented locally and pass the local regression suite. M1 remains open until this exact diff passes the Ubuntu/Windows/macOS Node 22/24 matrix and residual handling is reviewed. Native compiler spills, scalar/register copies, Node/V8/JIT copies, and decrypted plaintext are not claimed erased; no live native process-stack sweep is allowed.
 - [ ] Complete upstream HACL/Monocypher test suites and all HPKE modes/sequence progression; Phase 8 credential UX is implemented separately below.
 
 ---
@@ -940,7 +947,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 9 — Security testing, fuzzing, and regression
 
-**Execution status:** Implemented and locally full-suite-qualified; final-diff hosted platform qualification remains outstanding.
+**Execution status:** Implemented, locally full-suite-qualified, and hosted-qualified on the final Phase 9 revision. Corrected commit `475015d` passed all six jobs in run `52888822268`.
 
 **Tasks**
 - [x] Test wrong key, wrong password, wrong recipient private key, tampered ciphertext, tag, nonce, and authenticated metadata.
@@ -956,43 +963,43 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - [x] Test credential retries, cancellation, terminal restoration, environment-variable cleanup, remember/forget, and piped stdout/stderr/stdin behavior.
 - [x] Run the complete existing JSCloak test suite locally.
 - [x] Maintain distinction between full-suite platform CI and tests that are inherently OS-specific.
-- [ ] Run the final Phase 9 diff through the hosted Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 matrix.
+- [x] Run the final Phase 9 diff through the hosted Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 matrix; corrected commit `475015d` passed 6/6 in run `52888822268`.
 
 **Deliverables**
 - [x] Security regression suite (tests/crypto/phase9-security.test.cjs).
 - [x] Deterministic parser mutation harness.
 - [x] Artifact inspection and authentication-boundary regression tests.
-- [x] Existing hosted cross-platform evidence and explicit infrastructure-cancellation record (not Phase 9 final-diff qualification).
+- [x] Final-diff hosted cross-platform evidence: 6/6 jobs on commit `475015d` in run `52888822268`; earlier runner cancellations and portability fixes remain in the historical record.
 - [x] Known limitations and residual-risk record, including the continued M1 exception.
 
 **Exit criteria**
 - [x] No newly identified unresolved critical/high issue remains in the tested envelope parser, authentication-ordering, credential API-boundary, and VM operand-stack checks; M1 remains separately open as a provider-stack zeroization limitation.
-- [x] Existing regression suite passes locally (143/143).
-- [ ] The final Phase 9 diff passes the required hosted matrix, or all infrastructure-only failures are rerun and explicitly dispositioned.
+- [x] Existing regression suite passed at Phase 9 closure (143/143); the subsequent M1 integration suite passes 146/146 locally.
+- [x] The final Phase 9 diff passes the required hosted matrix: 6/6 jobs on commit `475015d` in run `52888822268`.
 - [x] Artifact inspection and authentication-before-execution tests confirm the packaging boundary.
 - [x] M1 is explicitly excluded from Phase 9 closure and remains an open, separately tracked provider-zeroization issue; it must be reviewed before the overall cryptographic-loader workstream is declared complete.
 
 ### Phase 10 — Documentation and experimental closure
 
 **Tasks**
-- Update README CLI documentation and explain the distinction between ordinary obfuscation and encrypted packaging.
-- Update SECURITY.md with threat model, cryptographic construction, runtime/profile behavior, memory limitations, remember/forget behavior, and residual risks.
-- Update DEVELOPMENT_ROADMAP.md with milestone state and next actions.
-- Add the envelope and key-management specification to the appropriate documentation location.
-- Document CLI breaking changes from legacy --key to high-entropy key mode and the new --password mode.
-- Record provider versions, licenses, supported runtimes, known caveats, and reproducible tests.
-- Review the complete experimental diff and CI results.
+- [x] Update README CLI documentation and explain the distinction between ordinary obfuscation and encrypted packaging.
+- [x] Update SECURITY.md with threat model, cryptographic construction, runtime/profile behavior, memory limitations, remember/forget behavior, and residual risks.
+- [x] Update DEVELOPMENT_ROADMAP.md with milestone state and next actions, distinguishing this plan's Phase 10 from the VM-image-fuzzing roadmap phase.
+- [x] Add the envelope and key-management specification at `docs/LOCKED_ARTIFACT_FORMAT.md`.
+- [x] Document CLI breaking changes from legacy `--key` to high-entropy key mode and the new `--password` mode.
+- [x] Record provider versions, licenses, supported runtimes, known caveats, and reproducible tests in vendor notes, SECURITY, README, and the format specification.
+- [ ] Review the complete experimental diff and CI results, including the not-yet-run M1 hosted matrix.
 - Do not merge automatically.
 
 **Deliverables**
-- Complete user documentation.
-- Maintainer format/provider notes.
-- Review-ready experimental branch.
+- [x] User documentation (README and SECURITY updated).
+- [x] Maintainer format/provider notes (`docs/LOCKED_ARTIFACT_FORMAT.md` and vendor pin/licence notes).
+- [ ] Review-ready experimental branch; M1 CI and final source/diff review remain gates.
 
 **Exit criteria**
-- Documentation describes only tested behavior.
-- All acceptance criteria pass.
-- Branch is ready for explicit review and merge authorization.
+- [ ] Documentation describes only tested behavior after the final source cross-check and incorporates the exact M1 hosted evidence.
+- [ ] All acceptance criteria pass, including M1's six-job qualification gate.
+- [ ] Branch is ready for explicit review and merge authorization; no automatic merge is permitted.
 
 ## 13. Testing strategy and compatibility matrix
 
@@ -1006,14 +1013,15 @@ Use the established matrix:
 | macOS 26 | Required | Required |
 | Windows 2022 | Required | Required |
 
-At plan creation:
-- The last full six-job green run was run 52554388620 on commit 28f26cd.
-- The latest documentation commit b1b92a1 run 52712423994 passed Ubuntu 24.04 and Windows 2022 jobs, while both macOS jobs were cancelled because hosted runners could not be acquired.
-- Treat the latter as an infrastructure-limited run, not as a six-job pass and not as evidence of source-test failure. Re-run the affected jobs when hosted capacity permits.
+Latest qualification status (2026-12-31):
+- The cryptographic-loader Phase 9 final-diff six-job green run is `52888822268` on commit `475015d` (Ubuntu 24.04, Windows 2022, and macOS 26 × Node 22/24).
+- That run qualifies Phase 9 and the CRLF-portability correction only. It does not include the subsequent local M1 source changes.
+- The latest M1 worktree has passed the full local suite 146/146 on Arch Linux / Node 26.14.0; a new six-job hosted run on the committed M1 revision is still required before M1 can close.
 
 CI links:
-- [Last full six-job pass](https://github.com/anggiAnand/jscloak/actions/runs/52554388620)
-- [Latest baseline run with macOS runner acquisition failure](https://github.com/anggiAnand/jscloak/actions/runs/52712423994)
+- [Phase 9 final-diff six-job pass](https://github.com/anggiAnand/jscloak/actions/runs/52888822268)
+- [Earlier full six-job baseline](https://github.com/anggiAnand/jscloak/actions/runs/52554388620)
+- The M1 local worktree has not yet been pushed or hosted-qualified.
 
 ### 13.2 Cryptographic tests
 
@@ -1097,28 +1105,28 @@ For non-locked artifacts:
 - [x] Experimental branch is isolated from main and testing.
 - [x] Existing cryptographic and packaging paths are fully audited.
 - [x] Threat model and non-goals are documented.
-- [ ] Crypto provider and licensing are reviewed.
-- [ ] ChaCha20-Poly1305 implementation passes test vectors.
-- [ ] Argon2id implementation works on Node 22/24 supported paths and WASM.
-- [ ] HPKE implementation passes RFC 9180 vectors.
-- [ ] Versioned envelope and AAD contract are specified.
-- [ ] Fresh per-build DEK and key-envelope modes work.
-- [ ] --key, --password, and --recipients are unambiguous and tested.
-- [ ] Legacy buildExternalProof() is retired from or clearly isolated from locked packaging.
-- [ ] packager.js selects the Minimal Cryptographic Loader for every locked build.
-- [ ] Locked builds exclude outer self-decryption and AST fallback.
-- [ ] Strict VM-only eligibility rejects residual source content.
-- [ ] Native and WASM use the approved shared C crypto implementation.
-- [ ] Tier 3 is explicitly Node-only for v1.
-- [ ] Native profile includes no JS/WASM VM fallback.
-- [ ] Portable profile includes only permitted, tested tiers.
-- [ ] AEAD authentication completes before decompression and VM initialization.
+- [x] Crypto provider and licensing are reviewed; HACL HPKE experimental status remains an accepted, documented dependency risk.
+- [x] ChaCha20-Poly1305 implementation passes RFC 8439 test vectors.
+- [x] Argon2id works through native and WASM providers and is included in the Node 22/24 hosted Phase 9 matrix.
+- [x] HPKE implementation passes the selected RFC 9180 base-mode sequence-zero vectors and native/WASM differential checks.
+- [x] Versioned envelope and AAD contract are specified in `docs/LOCKED_ARTIFACT_FORMAT.md`.
+- [x] Fresh per-build DEK and key-envelope modes work in the local and cross-platform suites.
+- [x] `--key`, `--password`, and `--recipients` are unambiguous and tested.
+- [x] Legacy `buildExternalProof()` is isolated from locked packaging behind `--legacy-key-proof`.
+- [x] `packager.js` selects the Minimal Cryptographic Loader for every locked build.
+- [x] Locked builds exclude outer self-decryption and AST fallback.
+- [x] Strict VM-only eligibility rejects residual source content.
+- [x] Native and WASM use the approved shared C crypto implementation.
+- [x] Tier 3 is explicitly Node-only for v1.
+- [x] Native profile includes no JS/WASM VM fallback.
+- [x] Portable profile includes only permitted, tested tiers.
+- [x] AEAD authentication completes before locked-payload parsing and VM initialization (v1 is uncompressed).
 - [x] Environment variable and interactive prompt work without stdout pollution.
 - [x] Remember/forget uses OS credential storage and has no plaintext file fallback.
 - [x] Generic authentication errors and bounded retries work.
 - [x] Mutable secrets are cleared on all reachable exit paths, best-effort.
-- [ ] Fuzzing, negative tests, and cross-platform regression CI pass.
-- [ ] README, SECURITY, roadmap, and technical specifications are updated.
+- [x] Phase 9 deterministic parser mutation/negative tests and six-job cross-platform CI pass; the later M1 source patch still requires separate CI.
+- [x] README, SECURITY, roadmap, and technical specifications are updated locally; final review remains open.
 - [ ] Experimental branch is reviewed before any merge.
 
 ## 16. Branch, file, and merge policy
@@ -1146,4 +1154,4 @@ These references are starting points for implementation review. They do not cons
 
 ---
 
-**Planning boundary:** this document defines the intended architecture, decisions, implementation phases, and acceptance criteria. It does not claim that encrypted packaging, key management, or runtime integration has already been implemented.
+**Planning and execution boundary:** this document originated as the architecture and acceptance plan. Its dated execution records and phase checklists now track implemented encrypted packaging, key management, runtime integration, local verification, hosted qualification, and remaining gaps. A checked implementation item is evidence only for the code revision and test/platform scope explicitly recorded; it is not a general security certification.

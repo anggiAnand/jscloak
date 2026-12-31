@@ -26,6 +26,7 @@
 #include "Hacl_HPKE_Curve51_CP32_SHA256.h"
 
 #include "internal/Hacl_Krmllib.h"
+#include "secure_zero.h"
 
 uint32_t
 Hacl_HPKE_Curve51_CP32_SHA256_setupBaseS(
@@ -99,6 +100,8 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseS(
       memcpy(tmp0 + 12U, label_eae_prk, 7U * sizeof (uint8_t));
       memcpy(tmp0 + 19U, o_dhm, 32U * sizeof (uint8_t));
       Hacl_HKDF_extract_sha2_256(o_eae_prk, empty, 0U, tmp0, len0);
+      jsc_secure_zero(o_dh, sizeof(o_dh));
+      jsc_secure_zero(tmp0, sizeof(tmp0));
       uint8_t
       label_shared_secret[13U] =
         {
@@ -121,12 +124,20 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseS(
       memcpy(tmp + 14U, label_shared_secret, 13U * sizeof (uint8_t));
       memcpy(tmp + 27U, o_kemcontext, 64U * sizeof (uint8_t));
       Hacl_HKDF_expand_sha2_256(o_shared, o_eae_prk, 32U, tmp, len, 32U);
+      jsc_secure_zero(o_eae_prk, sizeof(o_eae_prk));
+      jsc_secure_zero(tmp, sizeof(tmp));
+      jsc_secure_zero(o_kemcontext, sizeof(o_kemcontext));
+      jsc_secure_zero(suite_id_kem, sizeof(suite_id_kem));
+      jsc_secure_zero(label_eae_prk, sizeof(label_eae_prk));
+      jsc_secure_zero(label_shared_secret, sizeof(label_shared_secret));
       res0 = 0U;
     }
     else
     {
       res0 = 1U;
     }
+    jsc_secure_zero(o_dh, sizeof(o_dh));
+    jsc_secure_zero(o_kemcontext, sizeof(o_kemcontext));
   }
   else
   {
@@ -268,8 +279,25 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseS(
     memcpy(tmp + 29U, o_context, 65U * sizeof (uint8_t));
     Hacl_HKDF_expand_sha2_256(o_ctx.ctx_nonce, o_secret, 32U, tmp, len, 12U);
     o_ctx.ctx_seq[0U] = 0ULL;
+    jsc_secure_zero(o_context, sizeof(o_context));
+    jsc_secure_zero(o_secret, sizeof(o_secret));
+    jsc_secure_zero(suite_id, sizeof(suite_id));
+    jsc_secure_zero(o_psk_id_hash, sizeof(o_psk_id_hash));
+    jsc_secure_zero(tmp0, sizeof(tmp0));
+    jsc_secure_zero(o_info_hash, sizeof(o_info_hash));
+    jsc_secure_zero(tmp1, sizeof(tmp1));
+    jsc_secure_zero(label_secret, sizeof(label_secret));
+    jsc_secure_zero(tmp2, sizeof(tmp2));
+    jsc_secure_zero(label_exp, sizeof(label_exp));
+    jsc_secure_zero(tmp3, sizeof(tmp3));
+    jsc_secure_zero(label_key, sizeof(label_key));
+    jsc_secure_zero(tmp4, sizeof(tmp4));
+    jsc_secure_zero(label_base_nonce, sizeof(label_base_nonce));
+    jsc_secure_zero(tmp, sizeof(tmp));
+    jsc_secure_zero(o_shared, sizeof(o_shared));
     return res0;
   }
+  jsc_secure_zero(o_shared, sizeof(o_shared));
   return res0;
 }
 
@@ -348,6 +376,8 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseR(
         memcpy(tmp0 + 12U, label_eae_prk, 7U * sizeof (uint8_t));
         memcpy(tmp0 + 19U, dhm, 32U * sizeof (uint8_t));
         Hacl_HKDF_extract_sha2_256(o_eae_prk, empty, 0U, tmp0, len0);
+        jsc_secure_zero(dh, sizeof(dh));
+        jsc_secure_zero(tmp0, sizeof(tmp0));
         uint8_t
         label_shared_secret[13U] =
           {
@@ -371,6 +401,12 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseR(
         memcpy(tmp + 14U, label_shared_secret, 13U * sizeof (uint8_t));
         memcpy(tmp + 27U, kemcontext, 64U * sizeof (uint8_t));
         Hacl_HKDF_expand_sha2_256(shared, o_eae_prk, 32U, tmp, len, 32U);
+        jsc_secure_zero(o_eae_prk, sizeof(o_eae_prk));
+        jsc_secure_zero(tmp, sizeof(tmp));
+        jsc_secure_zero(kemcontext, sizeof(kemcontext));
+        jsc_secure_zero(suite_id_kem, sizeof(suite_id_kem));
+        jsc_secure_zero(label_eae_prk, sizeof(label_eae_prk));
+        jsc_secure_zero(label_shared_secret, sizeof(label_shared_secret));
         res2 = 0U;
       }
       else
@@ -382,6 +418,8 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseR(
     {
       res2 = 1U;
     }
+    jsc_secure_zero(dh, sizeof(dh));
+    jsc_secure_zero(kemcontext, sizeof(kemcontext));
     if (res2 == 0U)
     {
       uint8_t o_context[65U] = { 0U };
@@ -518,10 +556,28 @@ Hacl_HPKE_Curve51_CP32_SHA256_setupBaseR(
       memcpy(tmp + 29U, o_context, 65U * sizeof (uint8_t));
       Hacl_HKDF_expand_sha2_256(o_ctx.ctx_nonce, o_secret, 32U, tmp, len, 12U);
       o_ctx.ctx_seq[0U] = 0ULL;
+      jsc_secure_zero(o_context, sizeof(o_context));
+      jsc_secure_zero(o_secret, sizeof(o_secret));
+      jsc_secure_zero(suite_id, sizeof(suite_id));
+      jsc_secure_zero(o_psk_id_hash, sizeof(o_psk_id_hash));
+      jsc_secure_zero(tmp0, sizeof(tmp0));
+      jsc_secure_zero(o_info_hash, sizeof(o_info_hash));
+      jsc_secure_zero(tmp1, sizeof(tmp1));
+      jsc_secure_zero(label_secret, sizeof(label_secret));
+      jsc_secure_zero(tmp2, sizeof(tmp2));
+      jsc_secure_zero(label_exp, sizeof(label_exp));
+      jsc_secure_zero(tmp3, sizeof(tmp3));
+      jsc_secure_zero(label_key, sizeof(label_key));
+      jsc_secure_zero(tmp4, sizeof(tmp4));
+      jsc_secure_zero(label_base_nonce, sizeof(label_base_nonce));
+      jsc_secure_zero(tmp, sizeof(tmp));
+      jsc_secure_zero(shared, sizeof(shared));
       return 0U;
     }
+    jsc_secure_zero(shared, sizeof(shared));
     return 1U;
   }
+  jsc_secure_zero(shared, sizeof(shared));
   return 1U;
 }
 
@@ -551,6 +607,7 @@ Hacl_HPKE_Curve51_CP32_SHA256_sealBase(
       .ctx_seq = &ctx_seq,
       .ctx_exporter = ctx_exporter
     };
+  uint32_t result = 1U;
   uint32_t res = Hacl_HPKE_Curve51_CP32_SHA256_setupBaseS(o_enc, o_ctx, skE, pkR, infolen, info);
   if (res == 0U)
   {
@@ -576,21 +633,24 @@ Hacl_HPKE_Curve51_CP32_SHA256_sealBase(
       o_ctx.ctx_key,
       nonce);
     uint64_t s1 = o_ctx.ctx_seq[0U];
-    uint32_t res1;
     if (s1 == 18446744073709551615ULL)
     {
-      res1 = 1U;
+      result = 1U;
     }
     else
     {
       uint64_t s_ = s1 + 1ULL;
       o_ctx.ctx_seq[0U] = s_;
-      res1 = 0U;
+      result = 0U;
     }
-    uint32_t res10 = res1;
-    return res10;
+    jsc_secure_zero(nonce, sizeof(nonce));
+    jsc_secure_zero(enc, sizeof(enc));
   }
-  return 1U;
+  jsc_secure_zero(ctx_key, sizeof(ctx_key));
+  jsc_secure_zero(ctx_nonce, sizeof(ctx_nonce));
+  jsc_secure_zero(ctx_exporter, sizeof(ctx_exporter));
+  jsc_secure_zero(&ctx_seq, sizeof(ctx_seq));
+  return result;
 }
 
 uint32_t
@@ -618,6 +678,7 @@ Hacl_HPKE_Curve51_CP32_SHA256_openBase(
       .ctx_seq = &ctx_seq,
       .ctx_exporter = ctx_exporter
     };
+  uint32_t result = 1U;
   uint32_t res = Hacl_HPKE_Curve51_CP32_SHA256_setupBaseR(o_ctx, pkE, skR, infolen, info);
   if (res == 0U)
   {
@@ -647,16 +708,20 @@ Hacl_HPKE_Curve51_CP32_SHA256_openBase(
     if (res1 == 0U)
     {
       uint64_t s1 = o_ctx.ctx_seq[0U];
-      if (s1 == 18446744073709551615ULL)
+      if (s1 != 18446744073709551615ULL)
       {
-        return 1U;
+        uint64_t s_ = s1 + 1ULL;
+        o_ctx.ctx_seq[0U] = s_;
+        result = 0U;
       }
-      uint64_t s_ = s1 + 1ULL;
-      o_ctx.ctx_seq[0U] = s_;
-      return 0U;
     }
-    return 1U;
+    jsc_secure_zero(nonce, sizeof(nonce));
+    jsc_secure_zero(enc, sizeof(enc));
   }
-  return 1U;
+  jsc_secure_zero(ctx_key, sizeof(ctx_key));
+  jsc_secure_zero(ctx_nonce, sizeof(ctx_nonce));
+  jsc_secure_zero(ctx_exporter, sizeof(ctx_exporter));
+  jsc_secure_zero(&ctx_seq, sizeof(ctx_seq));
+  return result;
 }
 

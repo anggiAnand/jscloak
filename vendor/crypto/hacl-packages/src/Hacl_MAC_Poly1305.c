@@ -24,6 +24,7 @@
 
 
 #include "internal/Hacl_MAC_Poly1305.h"
+#include "secure_zero.h"
 
 void Hacl_MAC_Poly1305_poly1305_init(uint64_t *ctx, uint8_t *key)
 {
@@ -211,6 +212,7 @@ static void poly1305_update(uint64_t *ctx, uint32_t len, uint8_t *text)
     acc[2U] = o2;
     acc[3U] = o3;
     acc[4U] = o4;
+    jsc_secure_zero(e, sizeof(e));
   }
   if (rem > 0U)
   {
@@ -333,6 +335,8 @@ static void poly1305_update(uint64_t *ctx, uint32_t len, uint8_t *text)
     acc[2U] = o2;
     acc[3U] = o3;
     acc[4U] = o4;
+    jsc_secure_zero(e, sizeof(e));
+    jsc_secure_zero(tmp, sizeof(tmp));
     return;
   }
 }
@@ -464,7 +468,10 @@ void Hacl_MAC_Poly1305_reset(Hacl_MAC_Poly1305_state_t *state, uint8_t *key)
   uint8_t *buf = scrut.buf;
   uint64_t *block_state = scrut.block_state;
   Hacl_MAC_Poly1305_poly1305_init(block_state, key);
-  memcpy(k_, key, 32U * sizeof (uint8_t));
+  jsc_secure_zero(buf, 16U * sizeof(*buf));
+  // `key` may alias the stored key buffer; overwrite it without first erasing
+  // the source, while still replacing every byte of the old stored key.
+  memmove(k_, key, 32U * sizeof (uint8_t));
   uint8_t *k_1 = k_;
   Hacl_MAC_Poly1305_state_t
   tmp = { .block_state = block_state, .buf = buf, .total_len = (uint64_t)0U, .p_key = k_1 };
@@ -688,6 +695,9 @@ void Hacl_MAC_Poly1305_digest(Hacl_MAC_Poly1305_state_t *state, uint8_t *output)
   uint64_t tmp[25U] = { 0U };
   memcpy(tmp, tmp_block_state, 25U * sizeof (uint64_t));
   Hacl_MAC_Poly1305_poly1305_finish(output, k_, tmp);
+  jsc_secure_zero(r1, sizeof(r1));
+  jsc_secure_zero(tmp, sizeof(tmp));
+  jsc_secure_zero(tmp_block_state, sizeof(tmp_block_state));
 }
 
 void Hacl_MAC_Poly1305_free(Hacl_MAC_Poly1305_state_t *state)
@@ -696,6 +706,10 @@ void Hacl_MAC_Poly1305_free(Hacl_MAC_Poly1305_state_t *state)
   uint8_t *k_ = scrut.p_key;
   uint8_t *buf = scrut.buf;
   uint64_t *block_state = scrut.block_state;
+  jsc_secure_zero(k_, 32U * sizeof(*k_));
+  jsc_secure_zero(block_state, 25U * sizeof(*block_state));
+  jsc_secure_zero(buf, 16U * sizeof(*buf));
+  jsc_secure_zero(state, sizeof(*state));
   KRML_HOST_FREE(k_);
   KRML_HOST_FREE(block_state);
   KRML_HOST_FREE(buf);
@@ -708,5 +722,6 @@ void Hacl_MAC_Poly1305_mac(uint8_t *output, uint8_t *input, uint32_t input_len, 
   Hacl_MAC_Poly1305_poly1305_init(ctx, key);
   poly1305_update(ctx, input_len, input);
   Hacl_MAC_Poly1305_poly1305_finish(output, key, ctx);
+  jsc_secure_zero(ctx, sizeof(ctx));
 }
 

@@ -27,6 +27,7 @@
 
 #include "internal/Hacl_Krmllib.h"
 #include "internal/Hacl_Bignum25519_51.h"
+#include "secure_zero.h"
 
 static const uint8_t g25519[32U] = { 9U };
 
@@ -149,6 +150,8 @@ static void montgomery_ladder(uint64_t *out, uint8_t *key, uint64_t *init)
   point_double(nq10, tmp1, tmp2);
   point_double(nq10, tmp1, tmp2);
   memcpy(out, p0, 10U * sizeof (uint64_t));
+  jsc_secure_zero(tmp2, sizeof(tmp2));
+  jsc_secure_zero(p01_tmp1_swap, sizeof(p01_tmp1_swap));
 }
 
 void
@@ -205,6 +208,7 @@ void Hacl_Curve25519_51_finv(uint64_t *o, uint64_t *i, FStar_UInt128_uint128 *tm
   uint64_t *a = t1;
   uint64_t *t0 = t1 + 15U;
   Hacl_Impl_Curve25519_Field51_fmul(o, t0, a, tmp);
+  jsc_secure_zero(t1, sizeof(t1));
 }
 
 static void encode_point(uint8_t *o, uint64_t *i)
@@ -220,6 +224,9 @@ static void encode_point(uint8_t *o, uint64_t *i)
   Hacl_Impl_Curve25519_Field51_fmul(tmp, tmp, x, tmp_w);
   Hacl_Impl_Curve25519_Field51_store_felem(u64s, tmp);
   KRML_MAYBE_FOR4(i0, 0U, 4U, 1U, store64_le(o + i0 * 8U, u64s[i0]););
+  jsc_secure_zero(tmp, sizeof(tmp));
+  jsc_secure_zero(u64s, sizeof(u64s));
+  jsc_secure_zero(tmp_w, sizeof(tmp_w));
 }
 
 /**
@@ -267,6 +274,8 @@ void Hacl_Curve25519_51_scalarmult(uint8_t *out, uint8_t *priv, uint8_t *pub)
   x[4U] = f3h;
   montgomery_ladder(init, priv, init);
   encode_point(out, init);
+  jsc_secure_zero(init, sizeof(init));
+  jsc_secure_zero(tmp, sizeof(tmp));
 }
 
 /**

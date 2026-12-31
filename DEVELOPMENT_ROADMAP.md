@@ -2,10 +2,10 @@
 
 **Working directory:** repository root
 **Project version:** 1.0.0
-**Status:** Phases 0–9 complete. Phase 9's six-job hosted matrix passed on 2026-12-30.
+**Status:** This VM correctness/semantics roadmap has Phases 0–9 complete; its Phase 10 (VM-image fuzzing) remains a separate pending workstream. The encrypted-payload/cryptographic-loader roadmap has its own Phase 10 (documentation and experimental closure); see `CRYPTOGRAPHIC_LOADER_PLAN.md`.
 **Scope:** VM correctness → backend parity → image integrity → runtime resilience → protection assessment → native-first artifact policy → cryptographic and runtime-policy review → cross-platform CI
 
-## Live status dashboard — updated 2026-12-30
+## Live status dashboard — updated 2026-12-31
 
 | Workstream | Current status | Evidence / next gate |
 |---|---|---|
@@ -21,6 +21,8 @@
 | Phase 9 — cross-platform CI | **Complete (2026-12-30)** | [Hosted run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620) passed all six jobs: Ubuntu 24.04, macOS 26, and Windows 2022 on Node.js 22.x and 24.x. Final commit: `28f26cd`. |
 
 **Current activity:** Phases 0–9 are complete. The final hosted matrix, [run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620), passed all six combinations on commit `28f26cd`: Ubuntu 24.04, macOS 26, and Windows 2022, each with Node.js 22.x and 24.x. The earlier unsuccessful runs and the portability fixes they prompted are preserved in the Phase 9 execution record in `tests/vm-conformance/TODO.md`. Phase 8's positive-signal integration fixtures remain Linux-specific (they use `LD_PRELOAD`); the successful Phase 9 matrix establishes that the complete build/test suite runs on all three operating systems, not that every platform has identical signal-injection coverage. Phase 4 establishes tested lifecycle boundaries, not general memory-safety or concurrency guarantees.
+
+**Parallel cryptographic-loader workstream (2026-12-31):** The encrypted VM payload/minimal-loader implementation is tracked separately in `CRYPTOGRAPHIC_LOADER_PLAN.md`; its Phase numbering is independent of this roadmap. Its Phase 9 final-diff matrix passed all six Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 jobs in [run 52888822268](https://github.com/anggiAnand/jscloak/actions/runs/52888822268) on commit `475015d`. M1 provider zeroization has since been implemented in the local experimental worktree and passed 146/146 local tests in 145.59 seconds; ten C translation units passed Clang static analysis and nine patched provider units compiled to Windows x64 COFF objects with MinGW. M1 is not hosted-qualified yet. Its Phase 10 refers to documentation and experimental closure, not this roadmap's VM-image fuzzing. Neither workstream is implicitly closed by the other's milestone.
 
 **Phase 0 completion (2026-12-29):** BASE-01 completed in phase documentation; BASE-02 completed in phase documentation; BASE-03 resolved without introducing a generic comparator because the existing test harness is sufficient. BASE-04 was completed in Phase 2 with exclusive-payload backend identity tests.
 
@@ -779,5 +781,7 @@ A defect discovered in a later phase may require returning to an earlier phase. 
 ## 17. Phase 9 closeout and next roadmap work
 
 **Phase 9 completion (2026-12-30):** The hosted matrix in [run 52554388620](https://github.com/anggiAnand/jscloak/actions/runs/52554388620) passed all six jobs on commit `28f26cd`: Ubuntu 24.04 / Node 22 and 24, Windows 2022 / Node 22 and 24, and macOS 26 / Node 22 and 24. Phase 9 is closed. The next roadmap workstream is Phase 10 — VM-image fuzzing; it has not been started and requires its own scoped test plan and approval. Do not broaden anti-debug probes or begin cryptographic redesign as an implicit part of Phase 10.
+
+**Phase-numbering distinction:** This document's Phase 10 remains VM-image fuzzing. The encrypted-payload project uses a different plan and a different Phase 10: user/maintainer documentation, source/CI review, and explicit experimental closure. The M1 stack-zeroization gate is tracked within that cryptographic-loader plan; its hosted CI must pass before the encrypted-payload workstream is considered complete.
 
 **Phase 5 completion (2026-12-29):** Six protection evidence groups pass; SECURITY.md and the live TODO registry now reflect measured behaviour. The integrated suite reports 52 passed, 0 failed, 0 skipped, 0 TODO. Evidence: phase documentation and phase documentation

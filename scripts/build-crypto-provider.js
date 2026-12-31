@@ -76,6 +76,7 @@ function buildArgs(compiler, outputPath, options = {}) {
     "-ffunction-sections",
     "-fdata-sections",
     "-I" + nodeInclude,
+    "-I" + path.join(ROOT, "src", "crypto"),
     "-I" + path.join(HACL, "include"),
     "-I" + path.join(HACL, "karamel", "include"),
     "-I" + path.join(HACL, "karamel", "krmllib", "dist", "minimal"),

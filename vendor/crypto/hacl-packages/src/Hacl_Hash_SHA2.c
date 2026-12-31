@@ -26,6 +26,7 @@
 #include "internal/Hacl_Hash_SHA2.h"
 
 #include "internal/Hacl_Krmllib.h"
+#include "secure_zero.h"
 
 void Hacl_Hash_SHA2_sha256_init(uint32_t *hash)
 {
@@ -143,6 +144,8 @@ static inline void sha256_update(uint8_t *b, uint32_t *hash)
     uint32_t *os = hash;
     uint32_t x = hash[i] + hash_old[i];
     os[i] = x;);
+  jsc_secure_zero(hash_old, sizeof(hash_old));
+  jsc_secure_zero(ws, sizeof(ws));
 }
 
 void Hacl_Hash_SHA2_sha256_update_nblocks(uint32_t len, uint8_t *b, uint32_t *st)
@@ -189,8 +192,9 @@ Hacl_Hash_SHA2_sha256_update_last(uint64_t totlen, uint32_t len, uint8_t *b, uin
   if (blocks > 1U)
   {
     sha256_update(last1, hash);
-    return;
   }
+  jsc_secure_zero(last, sizeof(last));
+  jsc_secure_zero(totlen_buf, sizeof(totlen_buf));
 }
 
 void Hacl_Hash_SHA2_sha256_finish(uint32_t *st, uint8_t *h)
@@ -198,6 +202,7 @@ void Hacl_Hash_SHA2_sha256_finish(uint32_t *st, uint8_t *h)
   uint8_t hbuf[32U] = { 0U };
   KRML_MAYBE_FOR8(i, 0U, 8U, 1U, store32_be(hbuf + i * 4U, st[i]););
   memcpy(h, hbuf, 32U * sizeof (uint8_t));
+  jsc_secure_zero(hbuf, sizeof(hbuf));
 }
 
 void Hacl_Hash_SHA2_sha224_init(uint32_t *hash)
@@ -721,6 +726,7 @@ void Hacl_Hash_SHA2_digest_256(Hacl_Streaming_MD_state_32 *state, uint8_t *outpu
   uint64_t prev_len_last = total_len - (uint64_t)r;
   Hacl_Hash_SHA2_sha256_update_last(prev_len_last + (uint64_t)r, r, buf_last, tmp_block_state);
   Hacl_Hash_SHA2_sha256_finish(tmp_block_state, output);
+  jsc_secure_zero(tmp_block_state, sizeof(tmp_block_state));
 }
 
 /**
@@ -733,6 +739,9 @@ void Hacl_Hash_SHA2_free_256(Hacl_Streaming_MD_state_32 *state)
   Hacl_Streaming_MD_state_32 scrut = *state;
   uint8_t *buf = scrut.buf;
   uint32_t *block_state = scrut.block_state;
+  jsc_secure_zero(block_state, 8U * sizeof(*block_state));
+  jsc_secure_zero(buf, 64U * sizeof(*buf));
+  jsc_secure_zero(state, sizeof(*state));
   KRML_HOST_FREE(block_state);
   KRML_HOST_FREE(buf);
   KRML_HOST_FREE(state);
@@ -755,6 +764,7 @@ void Hacl_Hash_SHA2_hash_256(uint8_t *output, uint8_t *input, uint32_t input_len
   uint8_t *lb = b0 + input_len - rem1;
   Hacl_Hash_SHA2_sha256_update_last(len_, rem, lb, st);
   Hacl_Hash_SHA2_sha256_finish(st, rb);
+  jsc_secure_zero(st, sizeof(st));
 }
 
 Hacl_Streaming_MD_state_32 *Hacl_Hash_SHA2_malloc_224(void)

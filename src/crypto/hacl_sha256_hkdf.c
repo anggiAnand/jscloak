@@ -23,8 +23,9 @@
  */
 
 #include "Hacl_HKDF.h"
+#include "secure_zero.h"
 
-/* SHA-256 HKDF extract/expand only; body is copied unchanged from the pinned HACL* source. */
+/* SHA-256 HKDF extract/expand from the pinned HACL* source, with explicit temporary-buffer zeroization. */
 /**
 Expand pseudorandom key to desired length.
 
@@ -82,6 +83,7 @@ Hacl_HKDF_expand_sha2_256(
     uint8_t *block = okm + n * tlen;
     memcpy(block, tag, (len - n * tlen) * sizeof (uint8_t));
   }
+  jsc_secure_zero(text, sizeof(text));
 }
 
 /**
