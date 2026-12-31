@@ -438,7 +438,12 @@ test("[PHASE-3][FINALIZER-01] complete launcher finalization preserves header, d
     "",
   ].join("\n");
   const finalized = finalizeJavaScriptArtifact(source);
+  const readable = finalizeJavaScriptArtifact(source, { minify: false });
   const lines = finalized.split(/\r?\n/);
+
+  assert.equal(readable, source, "diagnostic no-minify mode retains source formatting exactly");
+  assert.match(readable, /longParameterName|localVariableName/,
+    "diagnostic no-minify mode skips runtime-local mangling");
 
   assert.equal(lines[0], "#!/usr/bin/env node");
   assert.equal(lines[1], "/* Protected by JSCloak */");

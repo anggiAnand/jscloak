@@ -208,6 +208,14 @@ test("[PHASE-6] complete VM eligibility includes imported JavaScript and JSON mo
     const payload = parseLockedPayload(opened.plaintext);
     assert.equal(payload.modules.length, 3, "entry, imported JS, and JSON module must all be represented");
     assert.deepEqual(payload.modules.map((record) => record.id).sort((a, b) => a - b), [0, 1, 2]);
+    assert.equal(payload.vmCapabilities.architecture, "stack");
+    assert.equal(payload.vmCapabilities.imageFormat, "jsc-vm");
+    assert.ok([1, 2].includes(payload.vmCapabilities.imageFormatVersion));
+    assert.equal(
+      payload.vmCapabilities.instructionSchema,
+      payload.vmCapabilities.imageFormatVersion === 1 ? "jsc-opcode-schema-v1" : "jsc-opcode-schema-v2"
+    );
+    assert.deepEqual(payload.vmCapabilities.supportedBackends, ["native", "wasm", "javascript"]);
     for (const record of payload.modules) {
       assert.ok(Number.isInteger(record.vmEntryFnId) && record.vmEntryFnId >= 0);
     }

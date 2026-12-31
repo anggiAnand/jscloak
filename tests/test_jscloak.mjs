@@ -11,6 +11,7 @@ import "./vm-conformance/phase3.test.cjs";
 import "./vm-conformance/vm-diversification.test.cjs";
 import "./vm-conformance/phase4.test.cjs";
 import "./vm-conformance/phase5.test.cjs";
+import "./vm-conformance/phase5-presets.test.cjs";
 import "./vm-conformance/phase6.test.cjs";
 import "./vm-conformance/phase7.test.cjs";
 import "./vm-conformance/phase8.test.cjs";

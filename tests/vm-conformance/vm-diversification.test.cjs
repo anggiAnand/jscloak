@@ -204,6 +204,8 @@ test("[STAGE-4][IMAGE-01] constant-pool permutation and fused-op selection are d
   const otherParsed = parseVmImage(other.vmImage, other.opcodes);
 
   assert.equal(parsed.version, 2);
+  assert.equal(first.vmCapabilities.imageFormatVersion, 2);
+  assert.equal(first.vmCapabilities.instructionSchema, "jsc-opcode-schema-v2");
   assert.deepEqual(first.vmImage, repeated.vmImage);
   assert.deepEqual(first.vmDiversification, repeated.vmDiversification);
   assert.notDeepEqual(first.vmImage, other.vmImage);
@@ -252,6 +254,8 @@ test("[STAGE-4][IMAGE-01] constant-pool permutation and fused-op selection are d
   assert.equal(poolOnly.vmDiversification.fusedInstructions, 0);
   assert.equal(poolOnly.vmDiversification.formatVersion, 1);
   assert.equal(poolOnlyParsed.version, 1);
+  assert.equal(poolOnly.vmCapabilities.imageFormatVersion, 1);
+  assert.equal(poolOnly.vmCapabilities.instructionSchema, "jsc-opcode-schema-v1");
   assert.ok(poolOnlyParsed.constantCount >= 2);
   assert.ok(poolOnly.vmDiversification.constantPoolEntriesMoved > 0);
   assert.deepEqual(getVmFusedOpcodeNames(poolOnly.vmImage, poolOnly.opcodes), []);
