@@ -1,7 +1,7 @@
 # JSCloak: Encrypted VM Payload and Minimal Cryptographic Loader
 
 **Document type:** Implementation plan and architectural decision record  
-**Status:** Phases 0–8 implemented and locally full-suite-qualified on Arch Linux x86_64 / Node 26.14.0; Phase 8 six-job Ubuntu/Windows/macOS Node 22/24 hosted qualification pending
+**Status:** Phases 0–9 implemented and locally full-suite-qualified on Arch Linux x86_64 / Node 26.14.0; Phase 9 hosted qualification on the final diff is pending; M1 remains open; Phase 10 remains outstanding
 **Work branch:** experimental/crypto-loader  
 **Plan location:** Repository root  
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
@@ -36,7 +36,15 @@
 
 - **Phase 8 — Credential UX, remember/forget, and cleanup implemented locally.** Both minimal loader profiles now resolve credentials through one shared flow: mode-specific environment credentials are removed from process.env before application execution; JSCLOAK_KEY and custom --key-env remain supported; absent credentials use hidden input through the controlling terminal rather than stdin/stdout; the prompt shows a public bundle fingerprint and mode-specific format hint; wrong credentials receive at most two interactive retries and collapse to the generic unlock error. --remember asks after successful authentication and stores only the 32-byte DEK; --forget deletes the bundle-specific entry and exits before VM loading. Linux uses Secret Service via secret-tool with the credential transported over stdin; Windows uses Credential Manager; macOS uses Keychain with a device-only accessibility class. Missing OS credential storage never falls back to a file and does not block use of the credential already acquired. Accessible credential/DEK buffers are cleared on cleanup paths. No keyfile, stdin credential transport, arbitrary fd, or --unlock mode was added.
 - **Phase 8 verification:** 14 focused credential UX tests passed, including bounded retries, generic authentication failure, environment cleanup, DEK-copy ownership, TTY raw-mode restoration on success/overlength/Ctrl-C, Linux Secret Service transport/no-file-fallback, cross-platform store adapter contract, piped application stdin/stdout preservation, and --forget exiting before application execution. Focused Phase 5/7 loader/runtime and Phase 7.4 intermediate groups passed (21/21 and 11/11 respectively). Full npm test passed **126/126, 0 failed, 0 skipped, 0 TODO** on Arch Linux x86_64 / Node 26.14.0. The Linux native provider was rebuilt successfully; the Windows credential-store C branch also compiled locally to an x86-64 COFF object with MinGW. The six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 hosted matrix remains the qualification gate for actual platform-specific SDK/linker builds.
-- **Remaining security boundary:** M1 (HACL stack temporaries and WASM shadow stack) remains open and unproven. Phase 9 security testing/fuzzing and Phase 10 documentation/experimental closure are not marked complete.
+
+- **Phase 9 — Security testing and runtime hardening implemented locally.** Added the Phase 9 security regression suite at tests/crypto/phase9-security.test.cjs and registered it in the repository test entrypoint. The suite includes deterministic mutation corpora for the envelope, locked payload manifest, and VM image; native/WASM AEAD and HPKE differential tests; KDF preflight checks; authentication-before-side-effect checks; output-copy and plaintext cleanup fault injection; serializer-width/manifest invariants; and TTY/runtime cleanup regressions.
+- **Phase 9 — Confirmed VM boundary defects fixed.** Operand-stack underflow checks now run in native handler dispatch, native baseline dispatch, WASM handler dispatch, WASM baseline dispatch, and the JavaScript fallback. The regression corpus exercises every stack-consuming opcode against native and WASM in both vmHardening off and standard modes, plus the fallback. Up-level lexical accesses now reject missing parent frames and out-of-range parent slots consistently across tiers. This work protects the VM execution operand stack; it is not the HACL/WASM provider-stack zeroization work tracked by M1.
+- **Phase 9 — Parser, format, and cleanup hardening.** The VM image parser now uses intrinsic typed-array dimensions, rejects oversized byte views before copying, and parses from a stable snapshot. The serializer rejects invalid constant tags/types, unsupported numeric widths, invalid function dimensions, and images over the format limit rather than silently truncating fields. Locked manifest module/function identifiers are bounded to their encoded widths. UTF-8 leading U+FEFF is preserved across VM, WASM, and AST constant decoding. Crypto open paths validate provider plaintext lengths and wipe untransferred plaintext; WASM provider outputs are wiped on copy/reset failure, and input policy limits are enforced before copying. The portable fallback clears the original decrypted VM image after building its own parser snapshot and clears packaged runtime buffers after tier selection, including incompatible tiers.
+- **Phase 9 verification:** the dedicated security suite contains 17 tests. Its deterministic parser mutation corpus performs 8,000 envelope, 8,000 locked-payload, and 5,000 VM-image mutations; cryptographic differential coverage includes 128 AEAD cases and 32 HPKE cases. The focused Phase 3/VM + Phase 9 run passed 22/22; the Phase 7 runtime + Phase 8 credential UX + Phase 9 integration run passed 38/38. Full npm test passed 143/143, 0 failed, 0 skipped, 0 TODO on Arch Linux x86_64 / Node 26.14.0. The final portable-loader cleanup adjustment was subsequently rechecked in the 38-test integration run. Clang static analysis completed without findings in src/crypto/provider_napi.c and src/crypto/crypto_provider_wasm.c; JavaScript syntax and git diff --check passed. A temporary-lockfile npm audit reported zero advisories; the package declares no runtime dependencies.
+- **Phase 9 hosted qualification boundary:** GitHub Actions run 52870016417 is for pre-Phase-9 commit 33fbc1e2c563e4b4f0e936277f73b06ca1258340ee43777c2367a3f8bdbed3e2, not the current uncommitted Phase 9 diff. Ubuntu 24.04 and Windows 2022 passed on Node 22/24; macOS 26 / Node 22 passed after rerun; the first macOS 26 / Node 24 attempt was cancelled by runner infrastructure and a retry for this same pre-Phase-9 commit is currently queued. This is partial pre-Phase-9 platform evidence only. The current Phase 9 diff still requires a hosted matrix run before platform qualification can be claimed.
+- **Residual limitations retained:** the mutational parser harness is deterministic and seeded, not a coverage-guided libFuzzer/AFL campaign. Complete upstream HACL/Monocypher suites and HPKE mode/sequence progression still require separate qualification. M1 (HACL intermediate stack temporaries and the WASM shadow stack) remains explicitly open and unproven; no broad stack wipe was introduced. Phase 10 documentation and experimental closure remain outstanding.
+
+- **Phase 10 boundary:** User-facing and maintainer documentation, final experimental review, and merge readiness remain outstanding.
 
 ## 1. Executive summary
 
@@ -932,33 +940,37 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 9 — Security testing, fuzzing, and regression
 
+**Execution status:** Implemented and locally full-suite-qualified; final-diff hosted platform qualification remains outstanding.
+
 **Tasks**
-- Test wrong key, wrong password, wrong recipient private key, tampered ciphertext, tag, nonce, and authenticated metadata.
-- Test malformed and oversized envelope inputs.
-- Test KDF resource limits and adversarial KDF parameters.
-- Test decompression bounds and malformed compressed payloads.
-- Instrument the loader to prove no VM execution occurs before authentication.
-- Verify no partial plaintext reaches the interpreter.
-- Inspect generated native and portable artifacts for excluded outer metadata/AST components.
-- Fuzz envelope parsing and relevant length/metadata handling.
-- Test secure-zero behavior in optimized native builds across available toolchains.
-- Test WASM memory/import/export constraints.
-- Test credential retries, cancellation, terminal restoration, environment-variable cleanup, remember/forget, and piped stdout/stderr/stdin behavior.
-- Run existing JSCloak test suite and cross-platform CI.
-- Maintain distinction between full-suite platform CI and tests that are inherently OS-specific.
+- [x] Test wrong key, wrong password, wrong recipient private key, tampered ciphertext, tag, nonce, and authenticated metadata.
+- [x] Test malformed and oversized envelope inputs.
+- [x] Test KDF resource limits and adversarial KDF parameters.
+- [x] Test decompression bounds and malformed compressed payloads.
+- [x] Instrument the loader to prove no VM execution occurs before authentication.
+- [x] Verify no partial plaintext reaches the interpreter.
+- [x] Inspect generated native and portable artifacts for excluded outer metadata/AST components.
+- [x] Run deterministic parser mutation corpora for envelope, locked payload, VM image, and relevant length/metadata handling.
+- [x] Test secure-zero behavior in optimized native builds and available platform feature configurations.
+- [x] Test WASM memory/import/export constraints.
+- [x] Test credential retries, cancellation, terminal restoration, environment-variable cleanup, remember/forget, and piped stdout/stderr/stdin behavior.
+- [x] Run the complete existing JSCloak test suite locally.
+- [x] Maintain distinction between full-suite platform CI and tests that are inherently OS-specific.
+- [ ] Run the final Phase 9 diff through the hosted Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 matrix.
 
 **Deliverables**
-- Security regression suite.
-- Parser fuzz harness.
-- Artifact inspection tests.
-- Cross-platform CI evidence.
-- Known limitations and residual-risk record.
+- [x] Security regression suite (tests/crypto/phase9-security.test.cjs).
+- [x] Deterministic parser mutation harness.
+- [x] Artifact inspection and authentication-boundary regression tests.
+- [x] Existing hosted cross-platform evidence and explicit infrastructure-cancellation record (not Phase 9 final-diff qualification).
+- [x] Known limitations and residual-risk record, including the continued M1 exception.
 
 **Exit criteria**
-- No open critical/high issue in envelope parsing, authentication ordering, key handling, or runtime fallback.
-- Existing regression suite passes.
-- Required matrix jobs pass or infrastructure-only failures are explicitly documented and rerun.
-- Artifact inspection confirms the packaging boundary.
+- [x] No newly identified unresolved critical/high issue remains in the tested envelope parser, authentication-ordering, credential API-boundary, and VM operand-stack checks; M1 remains separately open as a provider-stack zeroization limitation.
+- [x] Existing regression suite passes locally (143/143).
+- [ ] The final Phase 9 diff passes the required hosted matrix, or all infrastructure-only failures are rerun and explicitly dispositioned.
+- [x] Artifact inspection and authentication-before-execution tests confirm the packaging boundary.
+- [x] M1 is explicitly excluded from Phase 9 closure and remains an open, separately tracked provider-zeroization issue; it must be reviewed before the overall cryptographic-loader workstream is declared complete.
 
 ### Phase 10 — Documentation and experimental closure
 
@@ -1135,3 +1147,5 @@ These references are starting points for implementation review. They do not cons
 ---
 
 **Planning boundary:** this document defines the intended architecture, decisions, implementation phases, and acceptance criteria. It does not claim that encrypted packaging, key management, or runtime integration has already been implemented.
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

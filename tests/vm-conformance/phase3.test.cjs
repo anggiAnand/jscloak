@@ -31,7 +31,7 @@ const CLI = path.join(ROOT, "jscloak.js");
 const PROOF = Buffer.alloc(32, 0x5a);
 
 const SOURCE = `
-const values = [void 0, null, false, true, 1.25, "phase-three-string", 12n];
+const values = [void 0, null, false, true, 1.25, "﻿phase-three-string", 12n];
 function add(x) {
   if (x > 1) return x + 2;
   return x - 1;
@@ -286,7 +286,7 @@ test("[PHASE-3][IMAGE-03/04] native, WASM, and fallback readers reject malformed
     const wasmRun = makeWasm(validWasm.wasmBytes, { console }, PROOF);
     assert.equal(typeof wasmRun, "function");
     const wasmResult = runModuleEntry(wasmRun, entryId, dir);
-    assert.deepEqual(wasmResult.values, [undefined, null, false, true, 1.25, "phase-three-string", 12n]);
+    assert.deepEqual(wasmResult.values, [undefined, null, false, true, 1.25, "﻿phase-three-string", 12n]);
     assert.equal(wasmResult.add, 6);
     assert.equal(wasmResult.closure, 7);
 
@@ -437,3 +437,5 @@ test("[PHASE-3][IMAGE-06/DIAGNOSTICS] default protected output and runtime artif
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

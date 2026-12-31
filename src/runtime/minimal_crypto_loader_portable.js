@@ -180,15 +180,15 @@ function buildPortableMinimalCryptoLoader({
     "  }",
     "  function tryJs() {",
     '    if (!bundle.vmImage.length || typeof _buildJsVm !== "function") return null;',
-    "    try { return _buildJsVm(bundle.vmImage, globals); } catch (_) { bundle.vmImage.fill(0); return null; }",
+    "    try { return _buildJsVm(bundle.vmImage, globals); } catch (_) { return null; }",
+    "    finally { bundle.vmImage.fill(0); }",
     "  }",
     "  if (forceJs) { vmExec = tryJs(); if (vmExec) selectedTier = \"js\"; }",
     "  else if (forceWasm) { vmExec = tryWasm(); if (vmExec) selectedTier = \"wasm\"; if (!vmExec) { vmExec = tryJs(); if (vmExec) selectedTier = \"js\"; } }",
     "  else { vmExec = tryNative(); if (vmExec) selectedTier = \"native\"; if (!vmExec) { vmExec = tryWasm(); if (vmExec) selectedTier = \"wasm\"; } if (!vmExec) { vmExec = tryJs(); if (vmExec) selectedTier = \"js\"; } }",
     "  if (!vmExec) { bundle.nativeBytes.fill(0); bundle.wasmBytes.fill(0); bundle.vmImage.fill(0); throw new Error(\"No packaged, compatible VM runtime is available.\"); }",
     '  if (selectedTier === "js" && process.env.JSCLOAK_SUPPRESS_FALLBACK_WARNING !== "1") { try { process.stderr.write("[jscloak] Warning: executing the JavaScript fallback tier from this portable artifact.\\n"); } catch (_) {} }',
-    "  bundle.nativeBytes.fill(0); bundle.wasmBytes.fill(0);",
-    "  if (selectedTier !== \"js\") bundle.vmImage.fill(0);",
+    "  bundle.nativeBytes.fill(0); bundle.wasmBytes.fill(0); bundle.vmImage.fill(0);",
     "  var moduleMap = Object.create(null);",
     "  for (var i = 0; i < bundle.modules.length; i++) moduleMap[String(bundle.modules[i].id)] = bundle.modules[i];",
     "  var cache = Object.create(null);",
@@ -231,3 +231,5 @@ function buildPortableMinimalCryptoLoader({
 }
 
 module.exports = { buildPortableMinimalCryptoLoader };
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

@@ -312,6 +312,8 @@ function openPayload(input, credentials, provider, options = {}) {
   let kek = null;
   let symmetricKey = null;
   let dek = null;
+  let plaintext = null;
+  let plaintextTransferred = false;
   const temporaryPrivateKeys = [];
 
   // Own and validate all recipient credentials before attempting HPKE. Invalid
@@ -319,6 +321,8 @@ function openPayload(input, credentials, provider, options = {}) {
   if (parsed.keyMode === KEY_MODE_RECIPIENTS) {
     if (!Array.isArray(credentials.privateKeys) || credentials.privateKeys.length === 0)
       throw unlockFailure();
+    if (credentials.privateKeys.length > MAX_RECIPIENTS)
+      throw new TypeError("privateKeys must contain at most " + MAX_RECIPIENTS + " recipient keys.");
     try {
       for (const rawPrivateKey of credentials.privateKeys) {
         temporaryPrivateKeys.push(asBuffer(rawPrivateKey, "recipient private key", 32));
@@ -375,9 +379,12 @@ function openPayload(input, credentials, provider, options = {}) {
     }
 
     if (!Buffer.isBuffer(dek) || dek.length !== 32) throw unlockFailure();
-    const plaintext = provider.aeadDecrypt(
+    plaintext = provider.aeadDecrypt(
       dek, parsed.payloadNonce, parsed.header, parsed.ciphertextAndTag
     );
+    if (!Buffer.isBuffer(plaintext) || plaintext.length !== parsed.plaintextLength) {
+      throw unlockFailure();
+    }
     const result = {
       plaintext,
       metadata: Object.freeze({
@@ -391,11 +398,13 @@ function openPayload(input, credentials, provider, options = {}) {
       // wiped by the finally block below.
       result.dataEncryptionKey = Buffer.from(dek);
     }
+    plaintextTransferred = true;
     return result;
   } catch (error) {
     if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") throw error;
     throw unlockFailure();
   } finally {
+    if (!plaintextTransferred) wipe(provider, plaintext);
     wipe(provider, passwordBytes, kek, symmetricKey, dek, ...temporaryPrivateKeys);
   }
 }
@@ -405,9 +414,10 @@ function openPayloadWithDek(input, dataEncryptionKey, provider) {
   requireProvider(provider);
   const parsed = parseEnvelope(input);
   let dek = null;
+  let plaintext = null;
+  let plaintextTransferred = false;
   try {
     dek = asBuffer(dataEncryptionKey, "data encryption key", 32);
-    let plaintext;
     try {
       plaintext = provider.aeadDecrypt(
         dek, parsed.payloadNonce, parsed.header, parsed.ciphertextAndTag
@@ -415,8 +425,10 @@ function openPayloadWithDek(input, dataEncryptionKey, provider) {
     } catch {
       throw unlockFailure();
     }
-    if (!Buffer.isBuffer(plaintext)) throw unlockFailure();
-    return {
+    if (!Buffer.isBuffer(plaintext) || plaintext.length !== parsed.plaintextLength) {
+      throw unlockFailure();
+    }
+    const result = {
       plaintext,
       metadata: Object.freeze({
         bundleId: Buffer.from(parsed.bundleId),
@@ -424,10 +436,13 @@ function openPayloadWithDek(input, dataEncryptionKey, provider) {
         keyMode: parsed.keyMode,
       }),
     };
+    plaintextTransferred = true;
+    return result;
   } catch (error) {
     if (error && error.code === "ERR_JSCLOAK_UNLOCK_FAILED") throw error;
     throw unlockFailure();
   } finally {
+    if (!plaintextTransferred) wipe(provider, plaintext);
     wipe(provider, dek);
   }
 }
@@ -444,3 +459,5 @@ module.exports = {
   openPayload,
   openPayloadWithDek,
 };
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

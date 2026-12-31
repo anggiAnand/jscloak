@@ -10,7 +10,7 @@ const LOCKED_MANIFEST_MAX_BYTES = 1024 * 1024;
 const LOCKED_MODULE_MAX_COUNT = 65535;
 
 function validateModules(entryId, records) {
-  if (!Number.isSafeInteger(entryId) || entryId < 0) {
+  if (!Number.isSafeInteger(entryId) || entryId < 0 || entryId >= LOCKED_MODULE_MAX_COUNT) {
     throw new TypeError("Locked payload entryId is invalid.");
   }
   if (!Array.isArray(records) || records.length < 1 || records.length > LOCKED_MODULE_MAX_COUNT) {
@@ -20,8 +20,8 @@ function validateModules(entryId, records) {
   let hasEntry = false;
   const modules = records.map((record) => {
     if (!record || typeof record !== "object" || Array.isArray(record) ||
-        !Number.isSafeInteger(record.id) || record.id < 0 ||
-        !Number.isSafeInteger(record.vmEntryFnId) || record.vmEntryFnId < 0 ||
+        !Number.isSafeInteger(record.id) || record.id < 0 || record.id >= LOCKED_MODULE_MAX_COUNT ||
+        !Number.isSafeInteger(record.vmEntryFnId) || record.vmEntryFnId < 0 || record.vmEntryFnId > 0xffff ||
         seen.has(record.id)) {
       throw new TypeError("Locked payload contains an invalid VM module record.");
     }
@@ -232,3 +232,5 @@ module.exports = {
   serializePortableLockedPayload,
   parseLockedPayload,
 };
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

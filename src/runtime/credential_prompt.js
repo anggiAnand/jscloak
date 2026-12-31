@@ -28,7 +28,9 @@ function openControllingTerminal(platform = process.platform) {
     input = new tty.ReadStream(inputFd);
     output = new tty.WriteStream(outputFd);
     if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== "function") {
-      throw new Error("A controlling terminal is not available.");
+      const error = new Error("A controlling terminal is not available.");
+      error.code = "ERR_JSCLOAK_TTY_UNAVAILABLE";
+      throw error;
     }
     return { inputFd, outputFd, input, output };
   } catch (error) {
@@ -234,3 +236,5 @@ module.exports = {
   promptCredential,
   promptRemember,
 };
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

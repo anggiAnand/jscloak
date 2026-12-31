@@ -20,6 +20,7 @@ import "./crypto/phase7-runtime-integration.test.cjs";
 import "./crypto/phase7-hardening.test.cjs";
 import "./crypto/phase8-intermediate.test.cjs";
 import "./crypto/phase8-credential-ux.test.cjs";
+import "./crypto/phase9-security.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2693,3 +2694,5 @@ test("[AUDIT-11b] builds macOS native addons as bundles with dynamic symbol look
   assert.ok(!windowsFallback.includes("-Wl,--exclude-all-symbols"));
   assert.ok(!windowsFallback.some((arg) => arg.includes("--version-script=")));
 });
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]
