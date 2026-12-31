@@ -2041,6 +2041,19 @@ function compileBundleToVM(modules, options = {}) {
       instructionsBefore: vmDiversification.instructionsBefore,
       instructionsAfter: vmDiversification.instructionsAfter,
     },
+    // This descriptor is produced alongside the serialized image so package
+    // policy and backend selection do not infer architecture from opcode
+    // counts, current image versions, or a hard-coded instruction catalogue.
+    vmCapabilities: {
+      architecture: "stack",
+      imageFormat: "jsc-vm",
+      imageFormatVersion: vmDiversification.formatVersion,
+      instructionSchema: vmDiversification.formatVersion === 2
+        ? "jsc-opcode-schema-v2"
+        : "jsc-opcode-schema-v1",
+      operandEncoding: "schema-defined-little-endian",
+      supportedBackends: ["native", "wasm", "javascript"],
+    },
   };
 }
 

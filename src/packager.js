@@ -102,18 +102,31 @@ function createBundleMeta(params) {
     entryId,
     modules,
     profile = "native",
+    preset = "standard",
     nativeOnly = profile === "native",
     target = null,
     keyEnv = null,
     hasPrecheck = false,
+    vmCapabilities = null,
     rng,
   } = params;
 
   const metaObj = {
     entryId,
+    preset: String(preset),
     profile: String(profile),
     nativeOnly: Boolean(nativeOnly),
     target: target || null,
+    vmCapabilities: vmCapabilities ? {
+      architecture: String(vmCapabilities.architecture),
+      imageFormat: String(vmCapabilities.imageFormat),
+      imageFormatVersion: Number(vmCapabilities.imageFormatVersion),
+      instructionSchema: String(vmCapabilities.instructionSchema),
+      operandEncoding: String(vmCapabilities.operandEncoding),
+      supportedBackends: Array.isArray(vmCapabilities.supportedBackends)
+        ? vmCapabilities.supportedBackends.map(String)
+        : [],
+    } : null,
     hasKeyCheck: Boolean(keyEnv),
     keyEnv: keyEnv || null,
     hasPrecheck: Boolean(hasPrecheck),

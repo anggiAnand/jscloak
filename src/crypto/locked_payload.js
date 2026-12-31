@@ -33,6 +33,39 @@ function validateModules(entryId, records) {
   return Object.freeze(modules);
 }
 
+function validateVmCapabilities(value) {
+  if (value === undefined || value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("Locked payload VM capabilities must be an object.");
+  }
+  const textField = (key) => {
+    const field = value[key];
+    if (typeof field !== "string" || field.length < 1 || field.length > 128) {
+      throw new TypeError("Locked payload VM capability '" + key + "' is invalid.");
+    }
+    return field;
+  };
+  if (!Number.isSafeInteger(value.imageFormatVersion) || value.imageFormatVersion < 1 ||
+      value.imageFormatVersion > 0xffff) {
+    throw new TypeError("Locked payload VM image format version is invalid.");
+  }
+  if (!Array.isArray(value.supportedBackends) || value.supportedBackends.length < 1 ||
+      value.supportedBackends.length > 16 ||
+      value.supportedBackends.some((backend) => typeof backend !== "string" ||
+        backend.length < 1 || backend.length > 64) ||
+      new Set(value.supportedBackends).size !== value.supportedBackends.length) {
+    throw new TypeError("Locked payload VM backend capability list is invalid.");
+  }
+  return Object.freeze({
+    architecture: textField("architecture"),
+    imageFormat: textField("imageFormat"),
+    imageFormatVersion: value.imageFormatVersion,
+    instructionSchema: textField("instructionSchema"),
+    operandEncoding: textField("operandEncoding"),
+    supportedBackends: Object.freeze([...value.supportedBackends]),
+  });
+}
+
 function validateManifest(manifest) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
     throw new TypeError("Locked payload manifest must be an object.");
@@ -44,12 +77,15 @@ function validateManifest(manifest) {
       typeof manifest.target.arch !== "string" || !manifest.target.arch) {
     throw new TypeError("Locked payload target is invalid.");
   }
-  return Object.freeze({
+  const validated = {
     version: 1,
     entryId: manifest.entryId,
     target: Object.freeze({ platform: manifest.target.platform, arch: manifest.target.arch }),
     modules,
-  });
+  };
+  const vmCapabilities = validateVmCapabilities(manifest.vmCapabilities);
+  if (vmCapabilities) validated.vmCapabilities = vmCapabilities;
+  return Object.freeze(validated);
 }
 
 function validatePortableManifest(manifest) {
@@ -70,7 +106,10 @@ function validatePortableManifest(manifest) {
       arch: manifest.nativeTarget.arch,
     });
   }
-  return Object.freeze({ version: 2, entryId: manifest.entryId, nativeTarget, modules });
+  const validated = { version: 2, entryId: manifest.entryId, nativeTarget, modules };
+  const vmCapabilities = validateVmCapabilities(manifest.vmCapabilities);
+  if (vmCapabilities) validated.vmCapabilities = vmCapabilities;
+  return Object.freeze(validated);
 }
 
 function checkedBytes(value, name, required = false) {
@@ -90,13 +129,14 @@ function checkPayloadSize(length) {
   }
 }
 
-function serializeLockedPayload({ entryId, modules, target, nativeBytes }) {
+function serializeLockedPayload({ entryId, modules, target, nativeBytes, vmCapabilities = null }) {
   nativeBytes = checkedBytes(nativeBytes, "native runtime", true);
   const manifest = validateManifest({
     version: 1,
     entryId,
     target,
     modules: modules.map((record) => ({ id: record.id, vmEntryFnId: record.vmEntryFnId })),
+    ...(vmCapabilities ? { vmCapabilities } : {}),
   });
   const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
   if (manifestBytes.length < 2 || manifestBytes.length > LOCKED_MANIFEST_MAX_BYTES) {
@@ -111,7 +151,7 @@ function serializeLockedPayload({ entryId, modules, target, nativeBytes }) {
   return Buffer.concat([header, manifestBytes, nativeBytes], totalLength);
 }
 
-function serializePortableLockedPayload({ entryId, modules, nativeTarget = null, nativeBytes, wasmBytes, vmImage }) {
+function serializePortableLockedPayload({ entryId, modules, nativeTarget = null, nativeBytes, wasmBytes, vmImage, vmCapabilities = null }) {
   nativeBytes = checkedBytes(nativeBytes, "native runtime");
   wasmBytes = checkedBytes(wasmBytes, "WASM runtime");
   vmImage = checkedBytes(vmImage, "VM image", true);
@@ -126,6 +166,7 @@ function serializePortableLockedPayload({ entryId, modules, nativeTarget = null,
     entryId,
     nativeTarget,
     modules: modules.map((record) => ({ id: record.id, vmEntryFnId: record.vmEntryFnId })),
+    ...(vmCapabilities ? { vmCapabilities } : {}),
   });
   const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
   if (manifestBytes.length < 2 || manifestBytes.length > LOCKED_MANIFEST_MAX_BYTES) {

@@ -93,12 +93,16 @@ function assertFinalizedHeader(code, header) {
  * public object keys, module protocol fields, Node built-ins, and reflective
  * interfaces must retain their existing names and semantics.
  */
-function finalizeJavaScriptArtifact(source) {
+function finalizeJavaScriptArtifact(source, options = {}) {
   if (typeof source !== "string" || source.length === 0) {
     throw new TypeError("JavaScript finalization requires a non-empty source string.");
   }
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("JavaScript finalization options must be an object.");
+  }
+  const minify = options.minify !== false;
   const header = getArtifactHeader(source);
-  const result = minify_sync(source, {
+  const result = minify ? minify_sync(source, {
     parse: {
       shebang: true,
     },
@@ -120,15 +124,16 @@ function finalizeJavaScriptArtifact(source) {
       comments: (_node, comment) => comment.value.includes("Protected by JSCloak"),
       semicolons: true,
     },
-  });
+  }) : { code: source };
   if (!result || typeof result.code !== "string" || result.code.length === 0) {
     throw new Error("JavaScript finalization produced an empty artifact.");
   }
   assertFinalizedHeader(result.code, header);
   // Parse the emitted launcher without executing it; this is the final syntax
-  // gate before protectProject() writes the artifact to disk.
+  // gate before protectProject() writes the artifact to disk, including when
+  // callers deliberately retain readable formatting for diagnostics.
   new Script(result.code, { filename: "<jscloak-finalized-artifact>" });
-  return result.code + "\n";
+  return result.code.endsWith("\n") ? result.code : result.code + "\n";
 }
 
 module.exports = {
