@@ -32,7 +32,7 @@ function runArtifact(file, env, timeout = 30000) {
 }
 
 function extractEnvelope(source) {
-  const match = source.match(/var _sealed = Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\);/);
+    const match = source.match(/\bvar\s+_sealed\s*=\s*Buffer\.from\("([A-Za-z0-9+/=]+)"\s*,\s*"base64"\s*\);/);
   assert.ok(match, "minimal loader must embed one serialized envelope");
   return Buffer.from(match[1], "base64");
 }
@@ -78,10 +78,10 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
     assert.ok(recoveryKey && recoveryKey.length === 32, "generated recovery key must be returned separately");
     assert.equal(source.includes(APP_MARKER), false, "application source must not appear in the loader");
     for (const forbidden of [
-      "var _D_M =",
-      "var _D_F =",
-      "var _D_W =",
-      "var _K_M =",
+      "var _D_M=",
+      "var _D_F=",
+      "var _D_W=",
+      "var _K_M=",
       "ctrStream(",
       "astSources",
       "new Function(",
@@ -91,9 +91,10 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
       assert.equal(source.includes(forbidden), false, "locked artifact contains forbidden launcher component: " + forbidden);
     }
 
-    const openCall = source.indexOf("_opened = await _credentialFlow.resolveCredential({");
-    const vmLoadCall = source.indexOf('_runtimeInit = _loadNativeAddon(_bundle.nativeBytes, "locked_runtime");');
-    const vmInitCall = source.indexOf("_vmExec = _runtimeInit({");
+    const openCall = source.indexOf("_credentialFlow.resolveCredential(");
+    const payloadRead = source.indexOf(".nativeBytes");
+    const vmLoadCall = source.indexOf('_loadNativeAddon(', payloadRead);
+    const vmInitCall = source.indexOf("__jsc_vm:null", vmLoadCall);
     assert.ok(openCall >= 0 && vmLoadCall > openCall && vmInitCall > vmLoadCall,
       "envelope authentication must precede target addon loading and VM initialization");
 
@@ -125,10 +126,10 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
     const tamperedEnvelope = Buffer.from(sealed);
     tamperedEnvelope[tamperedEnvelope.length - 1] ^= 1;
     const tamperedOutput = path.join(dir, "tampered_locked.js");
-    const sealedMatch = source.match(/var _sealed = Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\);/);
-    assert.ok(sealedMatch);
+    const match = source.match(/\bvar\s+_sealed\s*=\s*Buffer\.from\("([A-Za-z0-9+/=]+)"\s*,\s*"base64"\s*\);/);
+    assert.ok(match);
     const tamperedSource = source.replace(
-      sealedMatch[0],
+      match[0],
       'var _sealed = Buffer.from("' + tamperedEnvelope.toString("base64") + '", "base64");'
     );
     fs.writeFileSync(tamperedOutput, tamperedSource, { mode: 0o755 });
@@ -157,7 +158,7 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
     }
     const portableLockedOutput = path.join(dir, "portable-payload-in-native-loader.js");
     const portableLockedSource = source.replace(
-      sealedMatch[0],
+      match[0],
       'var _sealed = Buffer.from("' + portableEnvelope.toString("base64") + '", "base64");'
     );
     fs.writeFileSync(portableLockedOutput, portableLockedSource, { mode: 0o755 });

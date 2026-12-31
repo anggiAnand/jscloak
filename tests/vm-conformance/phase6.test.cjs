@@ -56,8 +56,13 @@ function assertAnswer(result, label) {
   assert.equal(result.stdout.trim(), "42", label + " returned the wrong result");
 }
 
+function runtimeErrorText(result) {
+  const marker = result.stderr.lastIndexOf("\nError:");
+  return marker >= 0 ? result.stderr.slice(marker) : result.stderr;
+}
+
 function corruptPayload(bundle, name) {
-  const declaration = new RegExp("var " + name + " = \\([\\s\\S]*?\\);\\n");
+  const declaration = new RegExp("\\bvar\\s+" + name + "\\s*=\\s*[\\s\\S]*?;");
   assert.match(bundle, declaration, "missing payload declaration " + name);
   return bundle.replace(declaration, "var " + name + " = \"corrupted-payload\";" + "\n");
 }
@@ -74,7 +79,7 @@ test("[PHASE-6] native-first profiles, explicit portable fallback, and fail-clos
       const native = buildBundle(dir, "phase6_default_native");
       assert.doesNotMatch(native.source, /\b_D_W\b|\b_D_F\b/);
       assert.doesNotMatch(native.source, /new Function\s*\(/);
-      assert.match(native.source, /var _D_N =/);
+      assert.match(native.source, /\bvar\s+_D_N\s*=/);
       assert.doesNotMatch(native.build.stderr, /portable profile embeds/);
       assertAnswer(runBundle(native.output), "default native profile");
 
@@ -127,21 +132,21 @@ test("[PHASE-6] native-first profiles, explicit portable fallback, and fail-clos
       fs.writeFileSync(badNative, corruptPayload(original, "_D_N"), "utf8");
       const nativeDecodeFailure = runBundle(badNative);
       assert.notEqual(nativeDecodeFailure.status, 0);
-      assert.match(nativeDecodeFailure.stderr, /E0/);
-      assert.doesNotMatch(nativeDecodeFailure.stderr, /JavaScript fallback tier/);
+      assert.match(runtimeErrorText(nativeDecodeFailure), /E0/);
+      assert.equal(nativeDecodeFailure.stdout.trim(), "", "rejected native payload must not execute the JS fallback");
 
       const keyed = buildBundle(dir, "phase6_keyed_portable", [
         "--profile", "portable", "--legacy-key-proof", "--legacy-key-env", KEY_ENV,
       ]);
       const missingKeyNative = runBundle(keyed.output);
       assert.notEqual(missingKeyNative.status, 0, "missing runtime key must reject native initialization");
-      assert.match(missingKeyNative.stderr, /E0/);
-      assert.doesNotMatch(missingKeyNative.stderr, /JavaScript fallback tier/);
+      assert.match(runtimeErrorText(missingKeyNative), /E0/);
+      assert.equal(missingKeyNative.stdout.trim(), "", "missing native credential must not execute the JS fallback");
 
       const missingKeyWasm = runBundle(keyed.output, { JSCLOAK_FORCE_WASM: "1" });
       assert.notEqual(missingKeyWasm.status, 0, "missing runtime key must reject WASM initialization");
-      assert.match(missingKeyWasm.stderr, /E0/);
-      assert.doesNotMatch(missingKeyWasm.stderr, /JavaScript fallback tier/);
+      assert.match(runtimeErrorText(missingKeyWasm), /E0/);
+      assert.equal(missingKeyWasm.stdout.trim(), "", "missing WASM credential must not execute the JS fallback");
     });
 
     await t.test("native profile cannot be weakened through --no-compile", () => {

@@ -977,10 +977,10 @@ Existing regression tests continue to provide the complementary evidence for nam
 
 ## Phase 3 completion record
 
-**Status: COMPLETE (2026-12-29) for the documented raw format, all three reader paths, bounded launcher payload decoding, and default diagnostic opacity.**
+**Status: COMPLETE (2026-12-29) for the original V1 raw format, all three reader paths, bounded launcher payload decoding, and default diagnostic opacity. Stage 4 (2026-12-31) later adds optional V2 images for fused instructions while retaining V1 compatibility.**
 
 - `IMAGE-01`: the documented writer layout is parsed and serialized byte-for-byte; the fixture covers constant tags 0–6, multiple functions, and varied code streams.
-- `IMAGE-02`: format inspection establishes that the raw VM image has no magic or version field. The native/WASM envelope owns the per-build magic, raw length, total-length, and CRC32 checks; generated C-reader assertions preserve those checks. Raw declared counts and lengths are independently mutated and rejected.
+- `IMAGE-02`: the original V1 raw VM image has no magic/version header; Stage 4 adds an explicit `JSC2` magic and version-2 header only when the compiler emits a fused instruction. V1 remains readable in all three backends. The native/WASM envelope still owns its independent per-build magic, raw length, total-length, and CRC32 checks. Raw declared counts and lengths are independently mutated and rejected.
 - `IMAGE-03`: truncation, invalid tags, malformed numeric/string payloads, inconsistent parameter/local records, and truncated function code are rejected.
 - `IMAGE-04`: unknown opcodes, truncated operands, invalid constant/local/function references, invalid lexical depth, out-of-range branches, and branches into operand bytes are rejected before dispatch.
 - `IMAGE-05`: launcher payload encoding/decoding is capped at 64 MiB decompressed and compressed input bounds; expansion-limit and malformed-payload tests produce generic `E0` failures.
@@ -988,7 +988,7 @@ Existing regression tests continue to provide the complementary evidence for nam
 
 **Evidence:** `tests/vm-conformance/phase3.test.cjs`; phase documentation; `SECURITY.md`. Focused result: 5 passed, 0 failed. Direct native/WASM/fallback malformed-image checks cover nine mutation classes; all three readers reject them, while valid initialization controls pass.
 
-**Scope limitations:** The raw stream currently has no explicit version field; this is documented as a format-evolution gap, not falsely reported as a tested version check. The 64 MiB caps are protective implementation limits, not proof of unbounded resource safety. CRC32 is not a cryptographic authenticator. Absolute runtime opacity is not possible; platform failures, behavior, memory, and external instrumentation remain observable. Detailed telemetry remains opt-in.
+**Scope limitations:** V1 remains an unversioned legacy format; V2 is explicitly versioned and is used only for the fused-instruction grammar. Both are bounded and validated, but this does not imply forward compatibility with arbitrary future versions. The 64 MiB caps are protective implementation limits, not proof of unbounded resource safety. CRC32 is not a cryptographic authenticator. Absolute runtime opacity is not possible; platform failures, behavior, memory, and external instrumentation remain observable. Detailed telemetry remains opt-in.
 
 ---
 
@@ -1021,7 +1021,7 @@ Existing regression tests continue to provide the complementary evidence for nam
 
 ### [IMAGE-02] Reject invalid VM image magic, version, and declared lengths
 
-**Status: DONE WITH FORMAT CLARIFICATION — the raw image has no magic/version fields. `[PHASE-3][IMAGE-01]` documents that fact; `[PHASE-3][IMAGE-02/03/04]` mutates inner counts and declared lengths; the generated native/WASM envelope checks are asserted in generated C.**
+**Status: DONE — legacy V1 remains unversioned; Stage 4 introduces a `JSC2`/V2 header for images using fused instructions. Both formats have parser coverage; V1 compatibility is tested across all three execution backends. `[PHASE-3][IMAGE-02/03/04]` also mutates inner counts and declared lengths; the outer native/WASM envelope checks remain asserted in generated C.**
 
 **Description and rationale:** Parser metadata must be validated before reading records or allocating based on untrusted lengths.
 
@@ -1034,7 +1034,7 @@ Existing regression tests continue to provide the complementary evidence for nam
 1. feed to parser in isolated process
 1. assert stable format/init failure and no partial execution.
 
-**Expected result and acceptance:** Each malformed header/length is rejected before VM execution without a crash.
+**Expected result and acceptance:** Each malformed header/length is rejected before VM execution without a crash. V1 images remain supported; V2-only instructions are rejected if presented under V1, and unsupported versions fail closed.
 
 **Relevant code/tests to inspect:** vm_core_tpl.js image parser/decrypt verification; vm_wasm_tpl.js image parsing; vm_fallback.js
 

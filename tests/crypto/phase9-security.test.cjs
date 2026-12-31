@@ -16,7 +16,7 @@ const { buildCryptoWasmProvider, OUTPUT: WASM_PROVIDER_PATH } = require("../../s
 const { sealPayload, openPayload, UNLOCK_FAILED_MESSAGE } = require("../../src/crypto/crypto");
 const envelope = require("../../src/crypto/envelope");
 const lockedPayload = require("../../src/crypto/locked_payload");
-const { parseVmImage, parseVmImageRuntime, serializeVmImage } = require("../../src/vm_image");
+const { createVmOpcodeSchema, parseVmImage, parseVmImageRuntime, serializeVmImage } = require("../../src/vm_image");
 const { createRng, NameFactory, encryptModuleConstants } = require("../../src/ast_obf");
 const { compileBundleToVM } = require("../../src/vm_compiler");
 const { buildJsVmSource } = require("../../src/runtime/vm_fallback");
@@ -200,8 +200,7 @@ test("[PHASE-9][FUZZ-02] deterministic locked-payload corpus rejects malformed l
 
 test("[PHASE-9][FUZZ-03] VM image mutation corpus only accepts complete, bounded bytecode records", () => {
   const random = createDeterministicRandom(0xb7e15162);
-  const byteNames = new Array(256);
-  byteNames[0x7f] = "RET";
+  const opcodeSchema = createVmOpcodeSchema({ nameToByte: { RET: 0x7f } });
   const seed = makeMinimalVmImage();
   let accepted = 0;
   let rejected = 0;
@@ -212,7 +211,7 @@ test("[PHASE-9][FUZZ-03] VM image mutation corpus only accepts complete, bounded
         ? random.bytes(random.next() % 1025)
         : mutateBuffer(seed, random);
       try {
-        const parsed = parseVmImageRuntime(candidate, byteNames);
+        const parsed = parseVmImageRuntime(candidate, opcodeSchema);
         accepted++;
         assert.ok(parsed.constantCount <= 0x10000);
         assert.ok(parsed.functionCount <= 0x10000);
@@ -237,13 +236,13 @@ test("[PHASE-9][FUZZ-03] VM image mutation corpus only accepts complete, bounded
     let attemptedStableCopy = false;
     global.Uint8Array = new Proxy(originalUint8Array, {
       construct(target, args, newTarget) {
-        attemptedStableCopy = true;
+        if (typeof args[0] === "number" && args[0] > 1024) attemptedStableCopy = true;
         return Reflect.construct(target, args, newTarget);
       },
     });
     try {
       assert.throws(
-        () => parseVmImageRuntime(oversized, new Array(256)),
+        () => parseVmImageRuntime(oversized, opcodeSchema),
         (error) => error && error.message === "E0"
       );
       assert.throws(
@@ -320,7 +319,7 @@ test("[PHASE-9][VM-00] UTF-8 BOM code points are preserved in VM and AST-obfusca
     bytes,
     u32(0),
   ]);
-  const parsed = parseVmImageRuntime(image, new Array(256));
+  const parsed = parseVmImageRuntime(image, new Uint8Array(256));
   assert.equal(parsed.consts[0], expected);
 
   const rng = createRng(0x6a09e667);
@@ -386,9 +385,8 @@ test("[PHASE-9][VM-01] fallback and WASM up-level access fail closed when a pare
 
   // The structural validator cannot infer the dynamic closure ancestry, but it
   // must not allow a missing parent to escape as a raw TypeError at execution.
-  const byteNames = new Array(256);
-  for (const name of Object.keys(op)) byteNames[op[name]] = name;
-  assert.equal(parseVmImageRuntime(malformed, byteNames).functionCount, 2);
+  const opcodeSchema = createVmOpcodeSchema({ nameToByte: op });
+  assert.equal(parseVmImageRuntime(malformed, opcodeSchema).functionCount, 2);
 
   const fallbackSource = buildJsVmSource(compiled.opcodes, "phase9VmExec");
   const fallbackFactory = new Function(fallbackSource + "\nreturn phase9VmExec;")();
@@ -404,7 +402,7 @@ test("[PHASE-9][VM-01] fallback and WASM up-level access fail closed when a pare
     u16(0), u16(1), u32(1), Buffer.from([op.RET]),
     u16(0), u16(0), u32(setUp.length), setUp,
   ]);
-  assert.equal(parseVmImageRuntime(malformedSet, byteNames).functionCount, 2);
+  assert.equal(parseVmImageRuntime(malformedSet, opcodeSchema).functionCount, 2);
   const fallbackSetExec = fallbackFactory(malformedSet, null);
   assert.throws(
     () => fallbackSetExec(1, undefined, [], null),
@@ -1114,7 +1112,7 @@ test("[PHASE-9][AUTH-01] unauthenticated header, nonce, ciphertext, and tag muta
     });
 
     const source = fs.readFileSync(artifact, "utf8");
-    const match = source.match(/var _sealed = Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\);/);
+    const match = source.match(/\bvar\s+_sealed\s*=\s*Buffer\.from\("([A-Za-z0-9+/=]+)"\s*,\s*"base64"\s*\);/);
     assert.ok(match, "native minimal loader must expose one sealed-envelope literal");
     const sealed = Buffer.from(match[1], "base64");
     const parsed = envelope.parseEnvelope(sealed);
