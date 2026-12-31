@@ -200,6 +200,13 @@ async function _run() {
     _plain.fill(0);
     throw new Error("Invalid protected artifact.");
   }
+  if (_bundle.version !== 1) {
+    _plain.fill(0);
+    _bundle.nativeBytes.fill(0);
+    _bundle.wasmBytes.fill(0);
+    _bundle.vmImage.fill(0);
+    throw new Error("Invalid protected artifact.");
+  }
   if (_bundle.target.platform !== process.platform || _bundle.target.arch !== process.arch) {
     _plain.fill(0);
     _bundle.nativeBytes.fill(0);
