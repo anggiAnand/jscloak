@@ -8,6 +8,9 @@ const TYPED_ARRAY_GETTERS = Object.freeze({
   byteLength: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength").get,
 });
 const MAX_PROVIDER_BYTES = 256 * 1024 * 1024;
+const MAX_AAD_BYTES = 1024 * 1024;
+const MAX_INFO_BYTES = 4096;
+const MAX_PASSWORD_BYTES = 1024;
 const MAX_ARENA_OPERATION_BYTES = 508 * 1024 * 1024;
 const ARGON2_MAX_MEMORY_KIB = 256 * 1024;
 const ARGON2_MAX_PASSES = 10;
@@ -94,6 +97,9 @@ function createWasmProvider(wasmBytes) {
     if (!Number.isSafeInteger(byteLength) || byteLength > MAX_PROVIDER_BYTES) {
       throw new RangeError(name + " exceeds the provider input limit.");
     }
+    if (exactLength !== undefined && byteLength !== exactLength) {
+      throw new TypeError(name + " must be exactly " + exactLength + " bytes.");
+    }
     let copy;
     try {
       // Create a normal view using the intrinsic dimensions; never consult
@@ -110,8 +116,25 @@ function createWasmProvider(wasmBytes) {
     return copy;
   }
 
+  function validateInputLimit(value, name, maximumLength) {
+    let tag;
+    let byteLength;
+    try {
+      tag = TYPED_ARRAY_GETTERS.tag.call(value);
+      byteLength = TYPED_ARRAY_GETTERS.byteLength.call(value);
+    } catch {
+      throw new TypeError(name + " must be a genuine Uint8Array or Buffer view.");
+    }
+    if (tag !== "Uint8Array") throw new TypeError(name + " must be a Uint8Array or Buffer.");
+    if (!Number.isSafeInteger(byteLength) || byteLength > maximumLength) {
+      throw new RangeError(name + " exceeds the provider input limit.");
+    }
+    return byteLength;
+  }
+
   function run(inputs, outputLengths, call, workspaceBytes = 0) {
     const copied = [];
+    let pendingOutputs = null;
     try {
       for (const item of inputs) copied.push(requireBuffer(item.value, item.name, item.length));
       const outputs = typeof outputLengths === "function" ? outputLengths(copied) : outputLengths;
@@ -149,12 +172,30 @@ function createWasmProvider(wasmBytes) {
 
       // Argon2id may grow memory while allocating its work area.
       memoryView = new Uint8Array(api.memory.buffer);
-      return outputPointers.map((pointer, index) =>
-        Buffer.from(memoryView.subarray(pointer, pointer + outputs[index]))
-      );
+      const copiedOutputs = [];
+      try {
+        for (let index = 0; index < outputPointers.length; index++) {
+          const pointer = outputPointers[index];
+          copiedOutputs.push(Buffer.from(memoryView.subarray(pointer, pointer + outputs[index])));
+        }
+        pendingOutputs = copiedOutputs;
+        return copiedOutputs;
+      } catch (error) {
+        // A later output copy can fail after earlier outputs already contain
+        // plaintext or derived key material. Do not leave those copies live.
+        for (const output of copiedOutputs) output.fill(0);
+        throw error;
+      }
     } finally {
       try {
         api.w_reset();
+      } catch (error) {
+        // A reset trap aborts the pending return. Clear outputs already copied
+        // out of linear memory because the caller will never receive them.
+        if (pendingOutputs) {
+          for (const output of pendingOutputs) output.fill(0);
+        }
+        throw error;
       } finally {
         for (const input of copied) input.fill(0);
       }
@@ -163,6 +204,7 @@ function createWasmProvider(wasmBytes) {
 
   return Object.freeze({
     aeadEncrypt(key, nonce, aad, plaintext) {
+      validateInputLimit(aad, "AAD", MAX_AAD_BYTES);
       const [output] = run([
         { value: key, name: "key", length: 32 },
         { value: nonce, name: "nonce", length: 12 },
@@ -173,6 +215,7 @@ function createWasmProvider(wasmBytes) {
       return output;
     },
     aeadDecrypt(key, nonce, aad, ciphertextAndTag) {
+      validateInputLimit(aad, "AAD", MAX_AAD_BYTES);
       const [output] = run([
         { value: key, name: "key", length: 32 },
         { value: nonce, name: "nonce", length: 12 },
@@ -186,6 +229,7 @@ function createWasmProvider(wasmBytes) {
       return output;
     },
     argon2id(password, salt, memoryKiB, passes, lanes) {
+      validateInputLimit(password, "password", MAX_PASSWORD_BYTES);
       const params = validateArgon2Params(memoryKiB, passes, lanes);
       const workspaceBytes = params.memoryKiB * 1024;
       const [output] = run([
@@ -198,6 +242,8 @@ function createWasmProvider(wasmBytes) {
       return output;
     },
     hpkeSeal(ephemeralPrivateKey, recipientPublicKey, info, aad, plaintext) {
+      validateInputLimit(info, "HPKE info", MAX_INFO_BYTES);
+      validateInputLimit(aad, "AAD", MAX_AAD_BYTES);
       const [enc, ciphertext] = run([
         { value: ephemeralPrivateKey, name: "ephemeral private key", length: 32 },
         { value: recipientPublicKey, name: "recipient public key", length: 32 },
@@ -211,6 +257,8 @@ function createWasmProvider(wasmBytes) {
       return { enc, ciphertext };
     },
     hpkeOpen(enc, recipientPrivateKey, info, aad, ciphertextAndTag) {
+      validateInputLimit(info, "HPKE info", MAX_INFO_BYTES);
+      validateInputLimit(aad, "AAD", MAX_AAD_BYTES);
       const [plaintext] = run([
         { value: enc, name: "encapsulated key", length: 32 },
         { value: recipientPrivateKey, name: "recipient private key", length: 32 },
@@ -253,3 +301,5 @@ module.exports = {
   MAX_ARENA_OPERATION_BYTES,
   estimateOperationArenaBytes,
 };
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]

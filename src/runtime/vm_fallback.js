@@ -36,6 +36,42 @@ function ${fnName}(_imgBytes, _hostGlobals) {
       try {
         while (_ip < _code.length) {
           var _op = _code[_ip++];
+          var _need = 0;
+          if (
+            _op === ${b.SET_LOC} || _op === ${b.SET_UP} || _op === ${b.SET_GLOBAL} ||
+            _op === ${b.POP} || _op === ${b.DUP} ||
+            _op === ${b.NEG} || _op === ${b.POS} || _op === ${b.NOT} ||
+            _op === ${b.BIT_NOT} || _op === ${b.TYPEOF} || _op === ${b.VOID} ||
+            _op === ${b.JMP_FALSE} || _op === ${b.JMP_TRUE} ||
+            _op === ${b.THROW} || _op === ${b.RET} || _op === ${b.FOR_IN_KEYS}
+          ) {
+            _need = 1;
+          } else if (
+            _op === ${b.DUP2} || _op === ${b.SWAP} ||
+            _op === ${b.GET_PROP} || _op === ${b.DEL_PROP} || _op === ${b.NEW_REGEX}
+          ) {
+            _need = 2;
+          } else if (_op === ${b.SET_PROP}) {
+            _need = 3;
+          } else if (_op === ${b.NEW_ARR}) {
+            _need = _cdv.getUint16(_ip, true);
+          } else if (_op === ${b.CALL} || _op === ${b.NEW}) {
+            _need = _cdv.getUint16(_ip, true) + 1;
+          } else if (_op === ${b.CALL_METHOD}) {
+            _need = _cdv.getUint16(_ip, true) + 2;
+          } else if (
+            _op === ${b.ADD} || _op === ${b.SUB} || _op === ${b.MUL} ||
+            _op === ${b.DIV} || _op === ${b.MOD} || _op === ${b.POW} ||
+            _op === ${b.BIT_AND} || _op === ${b.BIT_OR} || _op === ${b.BIT_XOR} ||
+            _op === ${b.SHL} || _op === ${b.SHR} || _op === ${b.USHR} ||
+            _op === ${b.EQ} || _op === ${b.NEQ} || _op === ${b.SEQ} ||
+            _op === ${b.SNEQ} || _op === ${b.LT} || _op === ${b.LTE} ||
+            _op === ${b.GT} || _op === ${b.GTE} || _op === ${b.IN} ||
+            _op === ${b.INSTANCEOF}
+          ) {
+            _need = 2;
+          }
+          if (_stk.length < _need) throw new Error("E0");
           if (_op === ${b.CONST}) {
             var _i = _cdv.getUint16(_ip, true); _ip += 2;
             _stk.push(_consts[_i]);
@@ -48,12 +84,14 @@ function ${fnName}(_imgBytes, _hostGlobals) {
           } else if (_op === ${b.GET_UP}) {
             var _d = _cdv.getUint16(_ip, true); _ip += 2;
             var _s = _cdv.getUint16(_ip, true); _ip += 2;
-            var _e = _env; while (_d-- > 0) _e = _e.parent;
+            var _e = _env; while (_d-- > 0 && _e) _e = _e.parent;
+            if (!_e || !_e.slots || _s >= _e.slots.length) throw new Error("E0");
             _stk.push(_e.slots[_s]);
           } else if (_op === ${b.SET_UP}) {
             var _d = _cdv.getUint16(_ip, true); _ip += 2;
             var _s = _cdv.getUint16(_ip, true); _ip += 2;
-            var _e = _env; while (_d-- > 0) _e = _e.parent;
+            var _e = _env; while (_d-- > 0 && _e) _e = _e.parent;
+            if (!_e || !_e.slots || _s >= _e.slots.length) throw new Error("E0");
             _e.slots[_s] = _stk[_stk.length - 1];
           } else if (_op === ${b.GET_GLOBAL}) {
             var _i = _cdv.getUint16(_ip, true); _ip += 2;
@@ -239,3 +277,5 @@ function ${fnName}(_imgBytes, _hostGlobals) {
 }
 
 module.exports = { buildJsVmSource };
+
+[executed on device: archlinux (f18e9b75-8635-47d1-906b-8bda4cddedc9)]
