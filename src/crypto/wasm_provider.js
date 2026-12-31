@@ -7,6 +7,7 @@ const TYPED_ARRAY_GETTERS = Object.freeze({
   byteOffset: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteOffset").get,
   byteLength: Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength").get,
 });
+const WASM_PROVIDER_STACK_BYTES = 1024 * 1024;
 const MAX_PROVIDER_BYTES = 256 * 1024 * 1024;
 const MAX_AAD_BYTES = 1024 * 1024;
 const MAX_INFO_BYTES = 4096;
@@ -57,7 +58,7 @@ function estimateOperationArenaBytes(inputLengths, outputLengths, workspaceBytes
 }
 
 const REQUIRED_EXPORTS = Object.freeze([
-  "memory", "w_alloc", "w_reset", "w_aead_encrypt", "w_aead_decrypt",
+  "memory", "__stack_pointer", "__heap_base", "w_alloc", "w_reset", "w_aead_encrypt", "w_aead_decrypt",
   "w_argon2id", "w_hpke_seal", "w_hpke_open", "w_x25519_public",
 ]);
 
@@ -73,9 +74,41 @@ function createWasmProvider(wasmBytes) {
   const instance = new WebAssembly.Instance(module, {});
   const api = instance.exports;
   for (const name of REQUIRED_EXPORTS) {
-    if (name === "memory" ? !(api[name] instanceof WebAssembly.Memory) : typeof api[name] !== "function") {
+    if (name === "memory" ? !(api[name] instanceof WebAssembly.Memory) :
+        name === "__stack_pointer" || name === "__heap_base" ? !(api[name] instanceof WebAssembly.Global) :
+        typeof api[name] !== "function") {
       throw new Error("The WASM cryptographic provider is missing a required export: " + name);
     }
+  }
+
+  if (api.__stack_pointer.value !== WASM_PROVIDER_STACK_BYTES ||
+      api.__heap_base.value <= WASM_PROVIDER_STACK_BYTES ||
+      api.memory.buffer.byteLength < api.__heap_base.value) {
+    throw new Error("The WASM cryptographic provider has an incompatible stack/heap layout.");
+  }
+
+  // The crypto helper is linked with --stack-first and a fixed 1 MiB stack
+  // occupying [0, WASM_PROVIDER_STACK_BYTES). Its only caller is synchronous
+  // host JavaScript and it has no imports, so after an exported call returns
+  // (or traps) no C frame remains live. Clear that isolated region and restore
+  // the mutable stack pointer even when a trap skipped a C epilogue.
+  function wipeProviderStack() {
+    if (api.memory.buffer.byteLength < WASM_PROVIDER_STACK_BYTES) {
+      throw new Error("The WASM cryptographic provider stack is outside linear memory.");
+    }
+    new Uint8Array(api.memory.buffer, 0, WASM_PROVIDER_STACK_BYTES).fill(0);
+    api.__stack_pointer.value = WASM_PROVIDER_STACK_BYTES;
+    if (api.__stack_pointer.value !== WASM_PROVIDER_STACK_BYTES) {
+      throw new Error("The WASM cryptographic provider stack pointer could not be restored.");
+    }
+  }
+
+  function isProviderStackZeroed() {
+    const stack = new Uint8Array(api.memory.buffer, 0, WASM_PROVIDER_STACK_BYTES);
+    for (let index = 0; index < stack.length; index++) {
+      if (stack[index] !== 0) return false;
+    }
+    return true;
   }
 
   function requireBuffer(value, name, exactLength) {
@@ -197,7 +230,16 @@ function createWasmProvider(wasmBytes) {
         }
         throw error;
       } finally {
-        for (const input of copied) input.fill(0);
+        try {
+          wipeProviderStack();
+        } catch (error) {
+          if (pendingOutputs) {
+            for (const output of pendingOutputs) output.fill(0);
+          }
+          throw error;
+        } finally {
+          for (const input of copied) input.fill(0);
+        }
       }
     }
   }
@@ -288,6 +330,10 @@ function createWasmProvider(wasmBytes) {
         imports: WebAssembly.Module.imports(module),
         exports: WebAssembly.Module.exports(module).map((entry) => entry.name),
         memoryBytes: api.memory.buffer.byteLength,
+        stackBytes: WASM_PROVIDER_STACK_BYTES,
+        stackPointer: api.__stack_pointer.value,
+        heapBase: api.__heap_base.value,
+        stackZeroed: isProviderStackZeroed(),
         maximumMemoryBytes: 512 * 1024 * 1024,
         maximumOperationArenaBytes: MAX_ARENA_OPERATION_BYTES,
       });
@@ -299,5 +345,6 @@ module.exports = {
   createWasmProvider,
   REQUIRED_EXPORTS,
   MAX_ARENA_OPERATION_BYTES,
+  WASM_PROVIDER_STACK_BYTES,
   estimateOperationArenaBytes,
 };

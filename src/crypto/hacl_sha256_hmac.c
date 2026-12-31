@@ -24,6 +24,7 @@
 
 #include "internal/Hacl_HMAC.h"
 #include "internal/Hacl_Krmllib.h"
+#include "secure_zero.h"
 #include "internal/Hacl_Hash_SHA2.h"
 
 /* Extracted without algorithm changes from the pinned HACL* source. */
@@ -153,4 +154,8 @@ Hacl_HMAC_compute_sha2_256(
     rem,
     s);
   Hacl_Hash_SHA2_sha256_finish(s, dst);
+  jsc_secure_zero(key_block, sizeof(key_block));
+  jsc_secure_zero(ipad, sizeof(ipad));
+  jsc_secure_zero(opad, sizeof(opad));
+  jsc_secure_zero(st, sizeof(st));
 }

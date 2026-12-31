@@ -27,6 +27,7 @@
 
 #include "internal/Hacl_MAC_Poly1305.h"
 #include "internal/Hacl_Krmllib.h"
+#include "secure_zero.h"
 
 static inline void poly1305_padded_32(uint64_t *ctx, uint32_t len, uint8_t *text)
 {
@@ -157,6 +158,7 @@ static inline void poly1305_padded_32(uint64_t *ctx, uint32_t len, uint8_t *text
     acc0[2U] = o2;
     acc0[3U] = o3;
     acc0[4U] = o4;
+    jsc_secure_zero(e, sizeof(e));
   }
   if (rem1 > 0U)
   {
@@ -279,6 +281,8 @@ static inline void poly1305_padded_32(uint64_t *ctx, uint32_t len, uint8_t *text
     acc0[2U] = o2;
     acc0[3U] = o3;
     acc0[4U] = o4;
+    jsc_secure_zero(e, sizeof(e));
+    jsc_secure_zero(tmp, sizeof(tmp));
   }
   uint8_t tmp[16U] = { 0U };
   memcpy(tmp, rem, r * sizeof (uint8_t));
@@ -402,8 +406,11 @@ static inline void poly1305_padded_32(uint64_t *ctx, uint32_t len, uint8_t *text
     acc[2U] = o2;
     acc[3U] = o3;
     acc[4U] = o4;
+    jsc_secure_zero(e, sizeof(e));
+    jsc_secure_zero(tmp, sizeof(tmp));
     return;
   }
+  jsc_secure_zero(tmp, sizeof(tmp));
 }
 
 static inline void
@@ -548,6 +555,9 @@ poly1305_do_32(
   acc[3U] = o3;
   acc[4U] = o4;
   Hacl_MAC_Poly1305_poly1305_finish(out, k, ctx);
+  jsc_secure_zero(ctx, sizeof(ctx));
+  jsc_secure_zero(block, sizeof(block));
+  jsc_secure_zero(e, sizeof(e));
 }
 
 /**
@@ -582,6 +592,7 @@ Hacl_AEAD_Chacha20Poly1305_encrypt(
   Hacl_Chacha20_chacha20_encrypt(64U, tmp, tmp, key, nonce, 0U);
   uint8_t *key1 = tmp;
   poly1305_do_32(key1, data_len, data, input_len, output, tag);
+  jsc_secure_zero(tmp, sizeof(tmp));
 }
 
 /**
@@ -629,11 +640,14 @@ Hacl_AEAD_Chacha20Poly1305_decrypt(
     uint8_t uu____0 = FStar_UInt8_eq_mask(computed_tag[i], tag[i]);
     res = (uint32_t)uu____0 & (uint32_t)res;);
   uint8_t z = res;
+  uint32_t result = 1U;
   if (z == 255U)
   {
     Hacl_Chacha20_chacha20_encrypt(input_len, output, input, key, nonce, 1U);
-    return 0U;
+    result = 0U;
   }
-  return 1U;
+  jsc_secure_zero(computed_tag, sizeof(computed_tag));
+  jsc_secure_zero(tmp, sizeof(tmp));
+  return result;
 }
 

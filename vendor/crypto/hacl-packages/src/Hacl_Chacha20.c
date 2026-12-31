@@ -24,6 +24,7 @@
 
 
 #include "internal/Hacl_Chacha20.h"
+#include "secure_zero.h"
 
 const
 uint32_t
@@ -167,6 +168,8 @@ static void chacha20_encrypt_block(uint32_t *ctx, uint8_t *out, uint32_t incr, u
     uint32_t x = bl[i] ^ k[i];
     os[i] = x;);
   KRML_MAYBE_FOR16(i, 0U, 16U, 1U, store32_le(out + i * 4U, bl[i]););
+  jsc_secure_zero(k, sizeof(k));
+  jsc_secure_zero(bl, sizeof(bl));
 }
 
 static inline void
@@ -176,6 +179,7 @@ chacha20_encrypt_last(uint32_t *ctx, uint32_t len, uint8_t *out, uint32_t incr, 
   memcpy(plain, text, len * sizeof (uint8_t));
   chacha20_encrypt_block(ctx, plain, incr, plain);
   memcpy(out, plain, len * sizeof (uint8_t));
+  jsc_secure_zero(plain, sizeof(plain));
 }
 
 void
@@ -207,6 +211,7 @@ Hacl_Chacha20_chacha20_encrypt(
   uint32_t ctx[16U] = { 0U };
   Hacl_Impl_Chacha20_chacha20_init(ctx, key, n, ctr);
   Hacl_Impl_Chacha20_chacha20_update(ctx, len, out, text);
+  jsc_secure_zero(ctx, sizeof(ctx));
 }
 
 void
@@ -222,5 +227,6 @@ Hacl_Chacha20_chacha20_decrypt(
   uint32_t ctx[16U] = { 0U };
   Hacl_Impl_Chacha20_chacha20_init(ctx, key, n, ctr);
   Hacl_Impl_Chacha20_chacha20_update(ctx, len, out, cipher);
+  jsc_secure_zero(ctx, sizeof(ctx));
 }
 

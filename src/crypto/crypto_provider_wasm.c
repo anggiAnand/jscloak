@@ -247,7 +247,11 @@ jsc_u128 __multi3(jsc_u128 left, jsc_u128 right) {
     }
     uint64_t low = (uint64_t)out[0] | ((uint64_t)out[1] << 32);
     uint64_t high = (uint64_t)out[2] | ((uint64_t)out[3] << 32);
-    return ((jsc_u128)high << 64) | (jsc_u128)low;
+    jsc_u128 result = ((jsc_u128)high << 64) | (jsc_u128)low;
+    jsc_secure_zero(a, sizeof(a));
+    jsc_secure_zero(b, sizeof(b));
+    jsc_secure_zero(out, sizeof(out));
+    return result;
 }
 #endif
 

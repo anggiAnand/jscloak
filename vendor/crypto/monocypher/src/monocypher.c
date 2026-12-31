@@ -885,6 +885,7 @@ void crypto_argon2_segment(const crypto_argon2_ctx *ctx,
 	// Wipe temporary block
 	volatile u64* p = tmp.a;
 	ZERO(p, 128);
+	crypto_wipe(&index_block, sizeof(index_block));
 }
 
 void crypto_argon2_final(const crypto_argon2_ctx *ctx, u8 *hash)
