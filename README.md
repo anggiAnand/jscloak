@@ -27,8 +27,9 @@
 ## Features
 
 - JavaScript and TypeScript input with local module bundling.
-- AST-based transformations, including identifier renaming, constant transformation, and control-flow flattening.
-- Selective compilation of eligible functions into a custom bytecode VM.
+- AST-based transformations, including identifier renaming, constant transformation, and control-flow flattening; generated JavaScript launchers are also compacted and have eligible local bindings mangled without renaming external properties.
+- Full-program bytecode virtualization for supported application modules, with unsupported constructs rejected before artifact emission.
+- Per-build VM diversification, including constant-pool permutation and selected fused instructions, across native, WebAssembly, and JavaScript execution tiers.
 - Native Node-API execution, with an optional portable profile.
 - Configurable runtime checks and anti-debug policy.
 - Optional authenticated locked artifacts using ChaCha20-Poly1305, Argon2id, and HPKE recipient wrapping.
@@ -115,9 +116,9 @@ node jscloak.js ./src/index.js --profile portable --output ./dist/index.portable
 
 The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](SECURITY.md).
 
-### Locked artifacts
+### VM eligibility and locked artifacts
 
-Locked packaging is separate from ordinary obfuscation. Ordinary builds transform code and may retain the regular launcher and profile-specific runtime representations; locked builds encrypt the serialized VM payload and use a dedicated minimal loader. Every bundled module must pass strict whole-module VM eligibility. Unsupported constructs, `@cloak-ast`, async generators, prechecks, `--selective`, `--vm-only`, and `--skip-vm` are rejected before an artifact is emitted. Locked artifacts do not contain an AST-source fallback or the ordinary self-decrypting launcher.
+Locked packaging is separate from ordinary obfuscation. Every VM-enabled build—native, portable, and locked—requires strict whole-module VM eligibility: every bundled executable module must have a valid entry in the serialized VM image. Unsupported constructs and `@cloak-ast` modules fail before native/WASM compilation or artifact emission; VM builds never retain residual application source as a fallback. Portable artifacts contain only VM execution tiers (native, application WASM, and/or the JavaScript bytecode interpreter), and tier selection never exits the VM. The explicit `--no-vm` mode remains a separate AST-only product path and is not covered by the VM guarantee. Locked builds additionally encrypt the serialized VM payload and use a dedicated minimal loader; they continue to reject prechecks and launcher-side JavaScript. Locked artifacts do not contain an AST-source fallback or the ordinary self-decrypting launcher.
 
 The native profile packages a platform-bound native VM payload. The portable profile packages a JavaScript VM image plus the available native and application-WASM VM tiers. Portable locked execution warns on stderr when it selects the JavaScript VM tier; `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` suppresses only that notice. `--no-wasm` omits the application VM's WASM tier, not the separate crypto-only WASM helper required to unlock a portable artifact.
 
@@ -166,10 +167,7 @@ The `--key` meaning is a breaking change: it now enables encrypted packaging wit
 | `--no-compile` | Skip native compilation where the selected profile permits it. |
 | `--no-wasm` | Skip the portable WebAssembly VM tier. Portable locked artifacts still embed the crypto-only WASM helper needed for password/recipient unlocking. |
 | `--no-vm` | Disable VM compilation and use AST transformations only. |
-| `--selective` | Virtualize selected or annotated functions only. |
-| `--vm-only <names>` | Functions to force into the VM. |
-| `--skip-vm <names>` | Functions to keep outside the VM. |
-| `--target-context <context>` | Partial-VM binding context. |
+| `--selective`, `--vm-only`, `--skip-vm` | Removed. VM-enabled builds require complete whole-module virtualization; use `--no-vm` for the separate AST-only mode. |
 | `--no-rename` | Disable identifier renaming. |
 | `--no-const-enc` | Disable constant transformation. |
 | `--no-flatten` | Disable control-flow flattening. |
