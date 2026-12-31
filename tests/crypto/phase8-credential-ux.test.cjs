@@ -364,8 +364,8 @@ function fakeTerminal(chunks = []) {
   input.pause = () => {};
   input.destroy = () => {};
   const output = { destroy() {} };
-  const inputFd = fs.openSync("/dev/null", "r");
-  const outputFd = fs.openSync("/dev/null", "w");
+  const inputFd = fs.openSync(os.devNull, "r");
+  const outputFd = fs.openSync(os.devNull, "w");
   return { input, output, inputFd, outputFd, rawMode };
 }
 
@@ -542,12 +542,20 @@ test("[PHASE-8] generated loader leaves piped application stdin/stdout intact an
   }
 });
 
-test("[PHASE-8] portable and native store APIs are optional and Linux native stub does not claim storage", () => {
-  const id = "0123456789abcdef01234567";
+test("[PHASE-8] native credential-store exports match platform-specific adapter availability", () => {
   assert.equal(typeof provider.credentialStoreSet, "function");
   assert.equal(typeof provider.credentialStoreGet, "function");
   assert.equal(typeof provider.credentialStoreDelete, "function");
-  assert.equal(provider.credentialStoreGet(id), null);
-  assert.equal(provider.credentialStoreSet(id, Buffer.alloc(32)), false);
-  assert.equal(provider.credentialStoreDelete(id), false);
+
+  // Linux uses Secret Service through secret-tool; the native addon deliberately
+  // has no credential backend there. Windows/macOS have real OS-backed methods,
+  // so this test must not write or delete an entry in the developer's keychain.
+  if (process.platform === "linux") {
+    const id = "0123456789abcdef01234567";
+    assert.equal(provider.credentialStoreGet(id), null);
+    assert.equal(provider.credentialStoreSet(id, Buffer.alloc(32)), false);
+    assert.equal(provider.credentialStoreDelete(id), false);
+  } else {
+    assert.ok(process.platform === "win32" || process.platform === "darwin");
+  }
 });
