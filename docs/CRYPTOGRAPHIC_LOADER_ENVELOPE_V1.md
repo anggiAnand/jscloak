@@ -70,7 +70,7 @@ The key-mode byte determines exactly one key-envelope structure. There are no op
 | 12 | 32 | Wrapped DEK ciphertext |
 | 44 | 16 | Wrapped DEK Poly1305 tag |
 
-The credential is exactly 32 bytes. It is high-entropy key material, not an arbitrary human-readable passphrase. The reference API exposes `generateRecoveryKey()` and `sealPayloadWithGeneratedKey()`; the latter returns the recovery key separately from the encrypted artifact. The caller is responsible for securely exporting/storing the returned key and wiping its copy when no longer needed. CLI export is deferred to Phase 8.
+The credential is exactly 32 bytes. It is high-entropy key material, not an arbitrary human-readable passphrase. The API exposes `generateRecoveryKey()` and `sealPayloadWithGeneratedKey()`; the latter returns the recovery key separately from the encrypted artifact. The CLI's `--key` mode generates and prints the unpadded base64url recovery key to standard error so it can be stored separately. Callers remain responsible for protecting the returned key and wiping mutable copies when no longer needed.
 
 **Mode 2 — password (88 bytes)**
 
@@ -182,13 +182,13 @@ Build the native provider with:
 
 `node scripts/build-crypto-provider.js`
 
-Windows Node-API compilation and the Node 22/24 matrix still require CI validation. The current implementation is a Phase 3/4 cryptographic foundation only; the full repository suite passed 83 tests with no failures or skips, and the focused envelope/provider suite passed 17 tests on Linux x86_64 with Node 26.14.0. Phase 5 selects the minimal loader, Phase 6 enforces strict VM eligibility, and Phase 7 integrates the runtime tiers.
+**Implementation and qualification status:** The cryptographic provider and locked-loader integration now include native and freestanding-WASM adapters, a dedicated minimal loader, strict whole-module VM eligibility, portable runtime tiers, and TTY/OS credential-store workflows. The integrated revision passed all six Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 jobs in [run 52927751150](https://github.com/anggiAnand/jscloak/actions/runs/52927751150). The API and provider details in this document remain version-specific; HACL's selected HPKE API is documented upstream as experimental.
 
 ## 7. Known v1 limitations
 
 - No compression; v1 only accepts `compression=0`.
 - No browser runtime.
-- No CLI credential UX or key export/import UX yet; those remain later phases.
+- Credential UX is implemented by the minimal loader: mode-specific environment variables, hidden controlling-terminal prompts with bounded retries, and optional `--remember`/`--forget` integration with the platform credential store. Recovery-key export is build-time output to standard error; there is no generalized key-management or import service.
 - No signature, anti-rollback service, remote revocation, or machine binding.
 - Decryption necessarily makes plaintext available to the local process; encryption does not prevent a machine owner from inspecting authorized plaintext.
-- Native C provider builds have so far been exercised on Linux x86_64. Other supported platforms require build/test confirmation.
+- The current hosted provider/loader matrix covers Ubuntu 24.04, Windows 2022, and macOS 26 on Node.js 22.x and 24.x. This does not imply support for every Node release or every platform/toolchain combination.
