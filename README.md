@@ -1,6 +1,6 @@
 # JSCloak
 
-[![CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml)
+[![CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=testing&event=push)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml?query=branch%3Atesting+event%3Apush)
 
 **JSCloak** is a JavaScript and TypeScript obfuscation tool combining source transformation with a custom bytecode virtual machine. It is designed to increase the effort required to inspect or modify distributed client-side code.
 
