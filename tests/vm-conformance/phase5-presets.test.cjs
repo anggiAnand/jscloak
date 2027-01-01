@@ -155,10 +155,10 @@ test("[PHASE-5][CLI-01] CLI rejects invalid Maximum combinations before input pr
   const help = runCli(["--help"]);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /--preset <name>.*standard.*maximum/);
-  assert.match(help.stdout, /Maximum requires intense/);
+  assert.match(help.stdout, /--vm-hardening <lvl>.*off.*standard.*intense/);
   assert.match(help.stdout, /--no-minify/);
-  assert.match(help.stdout, /pre-compilation AST identifier renaming/);
-  assert.match(help.stdout, /outside Standard\/Maximum VM guarantees/);
+  assert.match(help.stdout, /--no-rename\s+Skip identifier renaming/);
+  assert.match(help.stdout, /--no-vm\s+Disable VM compilation/);
 });
 
 test("[PHASE-5][CAPABILITY-01] authenticated package metadata records compiler-owned VM requirements", () => {

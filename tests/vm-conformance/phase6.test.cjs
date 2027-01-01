@@ -72,7 +72,7 @@ test("[PHASE-6] native-first profiles, explicit portable fallback, and fail-clos
   try {
     const help = runNode([CLI, "--help"]);
     assert.equal(help.status, 0, help.stderr);
-    assert.match(help.stdout, /--profile <name>\s+Standard runtime profile: native \(default\) or portable/);
+    assert.match(help.stdout, /--profile <name>\s+Runtime profile: native \(default\) or portable/);
     assert.doesNotMatch(help.stdout, /--native-only/);
 
     await t.test("native is the default and omits every fallback representation", () => {

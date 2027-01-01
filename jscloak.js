@@ -887,7 +887,7 @@ function protectProject(entryFile, outputFile, options = {}) {
 }
 
 function printHelp() {
-  console.log(`JSCloak v${VERSION} — Standard/Maximum protection presets with native and portable VM profiles
+  console.log(`JSCloak v${VERSION} — JavaScript and TypeScript code obfuscator and packager
 
 Usage:
   node jscloak.js <entry.js|entry.ts> [options]
@@ -895,45 +895,45 @@ Usage:
   node jscloak.js verify <artifact.js> --key <trusted-public-key.pem> [--key <trusted-public-key.pem> ...] [--signature <file>]
 
 Options:
-  -o, --output <file>         Output protected .js file path
-  -r, --root <dir>            Project root for resolving local relative imports
-  -p, --preserve <names>      Comma-separated symbol names to keep unrenamed
-  --compiler <cc>             C compiler to use (gcc, clang, cc)
-  --preset <name>             Protection preset: standard (default) or maximum (native-only, intense)
-  --profile <name>            Standard runtime profile: native (default) or portable
-  --vm-hardening <lvl>        Native/WASM VM hardening: off, standard (default), intense; Maximum requires intense
-  --anti-debug                Compatibility alias for --anti-debug-policy enforce (native profile only)
-  --anti-debug-policy <mode>  Anti-debug policy: off (default), observe, or enforce
-  --key                       Encrypt the VM payload; generate a 32-byte recovery key
-  --key-env <var>             Runtime env var for --key (default: JSCLOAK_KEY)
-  --password                  Encrypt with Argon2id; build input via JSCLOAK_BUILD_PASSWORD
-  --recipients <file.json>    Encrypt for 1–16 X25519 public keys (base64url JSON array)
-  --legacy-key-proof          Legacy non-encryption proof for standard artifacts only
-  --legacy-key-env <var>      Runtime env var for legacy proof (default: JSCLOAK_LEGACY_KEY)
-  --legacy-key-build-env <var> Build env var for legacy proof (default: JSCLOAK_BUILD_LEGACY_KEY)
-  --precheck <file.js>        Pre-init JS check whose result is checked during local VM initialization
-  --precheck-expected <val>   Expected return value for --precheck / @cloak-precheck
-  --no-compile                Skip native .node compilation (portable profile only)
-  --no-wasm                   Skip WebAssembly (.wasm) middle-tier compilation
-  --no-vm                     Use the separate AST-only mode (outside Standard/Maximum VM guarantees)
-  --no-minify                 Keep expanded formatting; loader transforms still run
-  --loader-obfuscation <level> Loader transforms: off, standard (default), or aggressive
+  -o, --output <file>           Output file path
+  -r, --root <dir>              Project root directory for relative imports
+  -p, --preserve <names>        Comma-separated identifier names to preserve
+  --compiler <cc>               C compiler to use (gcc, clang, cc)
+  --preset <name>               Protection preset: standard (default) or maximum
+  --profile <name>              Runtime profile: native (default) or portable
+  --vm-hardening <lvl>          VM hardening level: off, standard (default), or intense
+  --anti-debug                  Enable anti-debug checks (native profile only)
+  --anti-debug-policy <mode>    Anti-debug policy: off (default), observe, or enforce
+  --key                         Encrypt output with a generated recovery key
+  --key-env <var>               Env var for --key (default: JSCLOAK_KEY)
+  --password                    Encrypt output with a password (JSCLOAK_BUILD_PASSWORD)
+  --recipients <file.json>      Encrypt output for recipient public keys (JSON array)
+  --legacy-key-proof            Legacy runtime key check (non-encrypting)
+  --legacy-key-env <var>        Env var for legacy check (default: JSCLOAK_LEGACY_KEY)
+  --legacy-key-build-env <var>  Build env var for legacy check (default: JSCLOAK_BUILD_LEGACY_KEY)
+  --precheck <file.js>          Pre-execution check script
+  --precheck-expected <val>     Expected return value for --precheck
+  --no-compile                  Skip native addon build (portable profile only)
+  --no-wasm                     Skip WebAssembly runtime fallback
+  --no-vm                       Disable VM compilation and transform source only
+  --no-minify                   Keep unminified launcher formatting
+  --loader-obfuscation <level>  Launcher obfuscation: off, standard (default), or aggressive
   --selective / --vm-only / --skip-vm
-                              Removed: VM builds now require whole-program virtualization
-  --no-rename                 Disable pre-compilation AST identifier renaming and eligible snippet renaming
-  --no-const-enc              Disable AST-source constant transforms; not VM constant-pool encryption
-  --no-flatten                Disable AST-source control-flow flattening; not VM instruction-stream fusion
-  --debug-telemetry           Enable gated JSCLOAK_DEBUG=1 hook diagnostics
-  --force-recloak             Allow re-obfuscating an already-JSCloaked file
-  --seed <int>                Deterministic PRNG seed
-  -q, --quiet                 Suppress status output
-  -v, --version               Print version and exit
-  -h, --help                  Show this help and exit
+                                Removed: partial VM flags are no longer supported
+  --no-rename                   Skip identifier renaming
+  --no-const-enc                Skip source constant encoding
+  --no-flatten                  Skip control-flow flattening
+  --debug-telemetry             Enable debug diagnostics when JSCLOAK_DEBUG=1
+  --force-recloak               Allow re-processing an already-protected file
+  --seed <int>                  Deterministic PRNG seed
+  -q, --quiet                   Suppress status output
+  -v, --version                 Print version and exit
+  -h, --help                    Show this help and exit
 
-Runtime Environment Toggles (Portable profile only):
-  JSCLOAK_FORCE_WASM=1        Skip .node and run via .wasm middle tier
-  JSCLOAK_FALLBACK=1          Skip .node & .wasm and run pure-JS fallback
-  JSCLOAK_SUPPRESS_FALLBACK_WARNING=1  Suppress the runtime fallback notice
+Runtime Environment Toggles (portable profile):
+  JSCLOAK_FORCE_WASM=1                 Use WebAssembly runtime instead of native
+  JSCLOAK_FALLBACK=1                   Use JavaScript runtime instead of native/WASM
+  JSCLOAK_SUPPRESS_FALLBACK_WARNING=1  Suppress fallback runtime warning
 `);
 }
 
