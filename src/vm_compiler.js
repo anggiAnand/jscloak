@@ -487,35 +487,32 @@ class BytecodeUnitCompiler {
 
     const breakStack = [];
     const continueStack = [];
-    const activeFinallies = []; // { finallyBlock, breakDepth, contDepth, hasTry }
-    const activeTryHandlers = []; // plain try/catch handlers that must be popped on non-local exits
+    // Runtime try handlers and finally bodies share one lexical stack so
+    // non-local exits unwind PUSH_TRY frames and run finally blocks in order.
+    const activeUnwinds = []; // { kind, breakDepth, contDepth, finallyBlock?, hasTry? }
 
     const emitFinalliesFromDepth = (minBreakDepth, minContDepth, isReturn) => {
-      for (let i = activeTryHandlers.length - 1; i >= 0; i--) {
-        const handler = activeTryHandlers[i];
-        const shouldPop = isReturn ||
-          (minBreakDepth !== null && handler.breakDepth >= minBreakDepth) ||
-          (minContDepth !== null && handler.contDepth >= minContDepth);
-        if (!shouldPop) continue;
-        emitOp("POP_TRY");
-      }
-      const snapshot = [...activeFinallies];
+      const snapshot = [...activeUnwinds];
       try {
         for (let i = snapshot.length - 1; i >= 0; i--) {
-          const af = snapshot[i];
-          const shouldRun =
+          const unwind = snapshot[i];
+          const shouldUnwind =
             isReturn ||
-            (minBreakDepth !== null && af.breakDepth >= minBreakDepth) ||
-            (minContDepth !== null && af.contDepth >= minContDepth);
-          if (!shouldRun) break;
-          // Exclude current & inner finallies while compiling this finally body to avoid recursion
-          activeFinallies.length = i;
-          if (af.hasTry) emitOp("POP_TRY");
-          if (!compileStmt(af.finallyBlock)) return false;
+            (minBreakDepth !== null && unwind.breakDepth >= minBreakDepth) ||
+            (minContDepth !== null && unwind.contDepth >= minContDepth);
+          if (!shouldUnwind) continue;
+          if (unwind.kind === "handler") {
+            emitOp("POP_TRY");
+            continue;
+          }
+          // Exclude this finalizer and its inner scopes while compiling it.
+          activeUnwinds.length = i;
+          if (unwind.hasTry) emitOp("POP_TRY");
+          if (!compileStmt(unwind.finallyBlock)) return false;
         }
         return true;
       } finally {
-        activeFinallies.splice(0, activeFinallies.length, ...snapshot);
+        activeUnwinds.splice(0, activeUnwinds.length, ...snapshot);
       }
     };
 
@@ -1092,7 +1089,7 @@ class BytecodeUnitCompiler {
           emitOp("CONST");
           emitU16(this.constPool.addUndefined());
         }
-        if (activeFinallies.length > 0) {
+        if (activeUnwinds.some((unwind) => unwind.kind === "finally")) {
           const retSlot = allocTempSlot();
           emitOp("SET_LOC");
           emitU16(retSlot);
@@ -1307,11 +1304,11 @@ class BytecodeUnitCompiler {
         if (!stmt.finallyBlock) {
           const catchLbl = newLabel();
           const endLbl = newLabel();
-          const tryHandler = { breakDepth: breakStack.length, contDepth: continueStack.length };
+          const tryHandler = { kind: "handler", breakDepth: breakStack.length, contDepth: continueStack.length };
           emitJump("PUSH_TRY", catchLbl);
-          activeTryHandlers.push(tryHandler);
+          activeUnwinds.push(tryHandler);
           if (!compileStmt(stmt.tryBlock)) return false;
-          activeTryHandlers.pop();
+          activeUnwinds.pop();
           emitOp("POP_TRY");
           emitJump("JMP", endLbl);
           markLabel(catchLbl);
@@ -1333,15 +1330,16 @@ class BytecodeUnitCompiler {
         const endLbl = newLabel();
         const errSlot = allocTempSlot();
         const tryFinRec = {
+          kind: "finally",
           finallyBlock: stmt.finallyBlock,
           breakDepth: breakStack.length,
           contDepth: continueStack.length,
           hasTry: true,
         };
         emitJump("PUSH_TRY", catchLbl);
-        activeFinallies.push(tryFinRec);
+        activeUnwinds.push(tryFinRec);
         const tryOk = compileStmt(stmt.tryBlock);
-        activeFinallies.pop();
+        activeUnwinds.pop();
         if (!tryOk) return false;
         emitOp("POP_TRY");
         if (stmt.catchClause) {
@@ -1353,15 +1351,16 @@ class BytecodeUnitCompiler {
           emitOp("POP");
           const finErrLbl = newLabel();
           const catchFinRec = {
+            kind: "finally",
             finallyBlock: stmt.finallyBlock,
             breakDepth: breakStack.length,
             contDepth: continueStack.length,
             hasTry: true,
           };
           emitJump("PUSH_TRY", finErrLbl);
-          activeFinallies.push(catchFinRec);
+          activeUnwinds.push(catchFinRec);
           const catchOk = compileStmt(stmt.catchClause.block);
-          activeFinallies.pop();
+          activeUnwinds.pop();
           if (!catchOk) return false;
           emitOp("POP_TRY");
           emitJump("JMP", finNormalLbl);

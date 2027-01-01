@@ -587,7 +587,7 @@ test("--compiler clang and interactive prompt mode", () => {
   }
 });
 
-test("regression tests for bugs 1-12 across .node, .wasm, JS fallback, and --no-vm", () => {
+test("regression tests for bugs 1-14 across .node, .wasm, JS fallback, and --no-vm", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "reg.js");
@@ -732,6 +732,29 @@ function testBug12() {
   return [String(obj.x), String(arr[0])];
 }
 
+function testBug13() {
+  function returnThroughFinally() {
+    try { try { return "x"; } finally { throw new Error("INNER_FIN"); } }
+    catch (e) { return "CAUGHT:" + e.message; }
+  }
+  function breakThroughFinally() {
+    for (var i = 0; i < 1; i++) {
+      try { try { break; } finally { throw new Error("LOOP_FIN2"); } }
+      catch (e) { return "CAUGHT:" + e.message; }
+    }
+    return "MISSED";
+  }
+  return [returnThroughFinally(), breakThroughFinally()];
+}
+
+function testBug14() {
+  var o = { x: 2n };
+  (o.x) **= 3n;
+  var x = 2n;
+  (x) **= 3n;
+  return [String(o.x), String(x)];
+}
+
 console.log(JSON.stringify({
   b1: testBug1(),
   b2: testBug2(),
@@ -745,6 +768,8 @@ console.log(JSON.stringify({
   b10: testBug10(7),
   b11: testBug11(),
   b12: testBug12(),
+  b13: testBug13(),
+  b14: testBug14(),
 }));
 `,
       "utf8"
@@ -777,6 +802,8 @@ console.log(JSON.stringify({
     assert.deepEqual(expected.b10, [true, "EXPANDO_OK_7"]);
     assert.deepEqual(expected.b11, ["undefined", true, false]);
     assert.deepEqual(expected.b12, ["8", "9"]);
+    assert.deepEqual(expected.b13, ["CAUGHT:INNER_FIN", "CAUGHT:LOOP_FIN2"]);
+    assert.deepEqual(expected.b14, ["8", "8"]);
 
     for (const [label, args, env] of [
       [".node", [outVm], process.env],
