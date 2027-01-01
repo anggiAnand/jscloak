@@ -8,6 +8,8 @@
 
 A locked artifact encrypts the serialized VM payload and packages a minimal loader that authenticates and decrypts it before parsing the locked-payload manifest or initializing an application VM tier. It does not create a trusted execution environment. A person controlling the host process can inspect or modify the loader, provider code, WebAssembly memory, native process memory, or the plaintext after successful authentication.
 
+Publisher authenticity is provided separately by an optional detached signature sidecar. `jscloak sign` hashes the exact final artifact bytes with SHA-256 and signs a domain-separated message containing that digest and the signing-key identifier with Ed25519. `jscloak verify` recomputes the digest and validates the signature using public keys supplied out of band. The signature sidecar is versioned JSON and is not part of the encrypted payload format. Users must verify before execution; direct Node execution does not perform this check. This standalone workflow has no persistent trusted version state and therefore provides no rollback protection.
+
 The format has three credential modes. All three wrap the same randomly generated 32-byte data-encryption key (DEK); the selected credential is not used directly as the payload key. The payload is encrypted once per artifact. Recipient mode creates one independently encapsulated DEK wrapper per recipient.
 
 Version 1 is uncompressed. The parser rejects unsupported versions, suites, compression identifiers, flags, invalid lengths, non-canonical recipient lists, and trailing bytes.
@@ -66,7 +68,7 @@ The password is UTF-8 and must encode to 1–1,024 bytes. Argon2id derives a 32-
 | 28 | 12 | DEK-wrap nonce |
 | 40 | 48 | Encrypted DEK and tag |
 
-Argon2 parameters are encoded as unsigned little-endian 32-bit integers. The current default profile is 65,536 KiB memory, 3 passes, and 4 lanes. The parser/adapter accepts 8–262,144 KiB subject to `memoryKiB >= 8 * lanes`, 1–10 passes, and 1–16 lanes. This is a local resource policy; it is not an automatic calibration to a machine's available memory.
+Argon2 parameters are encoded as unsigned little-endian 32-bit integers. The current default profile is 65,536 KiB memory, 3 passes, and 4 lanes. The parser and providers accept at most 65,536 KiB, 1–10 passes, and 1–16 lanes, subject to `memoryKiB >= 8 * lanes` and `memoryKiB * passes <= 262,144 KiB-passes`. The latter bounds total KDF work to 256 MiB-passes. Artifacts encoded with higher memory or total work are rejected before Argon2 runs, including artifacts created under the former 256 MiB / 10-pass maximum. This is a fixed local resource policy, not automatic calibration to available machine memory.
 
 At build time, `--password` reads `JSCLOAK_BUILD_PASSWORD`; literal command-line passwords are not accepted. At runtime, `JSCLOAK_PASSWORD` is the environment variable. If it is absent and a controlling terminal is available, the minimal loader can request the password without consuming application stdin or writing the secret to stdout.
 

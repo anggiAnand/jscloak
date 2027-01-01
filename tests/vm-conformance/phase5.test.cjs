@@ -540,8 +540,8 @@ test("[PHASE-5] protection-strength evidence assessment", async (t) => {
     });
 
     await t.test("[PHASE-5][PROTECT-06] security claims are traceable and absolute protection language is removed", () => {
-      const security = fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8");
-      const roadmap = fs.readFileSync(path.join(ROOT, "DEVELOPMENT_ROADMAP.md"), "utf8");
+      const security = fs.readFileSync(path.join(ROOT, "docs", "SECURITY.md"), "utf8");
+      const roadmap = fs.readFileSync(path.join(ROOT, "docs", "DEVELOPMENT_ROADMAP.md"), "utf8");
       assert.match(security, /client-side code protection is not a security boundary/i);
       assert.match(security, /src\/native_compiler\.js/);
       assert.match(security, /src\/runtime\/anti_debug\.js/);

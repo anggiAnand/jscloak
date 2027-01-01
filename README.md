@@ -49,7 +49,7 @@ JSCloak is a build-time tool. It does not replace server-side authorization, sec
 5. **Build and package runtime components** for the selected profile.
 6. **Initialize the generated program** with runtime validation and backend selection.
 
-Not every JavaScript construct is eligible for VM compilation. Selective compilation and compatibility checks determine which functions can be represented by the VM. See [SECURITY.md](SECURITY.md) for backend behaviour and limitations.
+Not every JavaScript construct is eligible for VM compilation. Selective compilation and compatibility checks determine which functions can be represented by the VM. See [SECURITY.md](docs/SECURITY.md) for backend behaviour and limitations.
 
 ## Requirements
 
@@ -125,7 +125,9 @@ node jscloak.js ./src/index.js --preset standard --profile portable
 node jscloak.js ./src/index.js --preset maximum
 ```
 
-`--no-minify` is a diagnostic/compatibility opt-out for the generated JavaScript launcher. It retains the readable formatting and skips the finalizer's local identifier mangling, but still verifies the required hashbang, JSCloak marker, strict-mode directive, and JavaScript syntax. It does not disable VM compilation or change the VM image.
+`--no-minify` is a diagnostic/compatibility opt-out for compact formatting and finalizer local identifier mangling. It keeps expanded formatting, still verifies the required hashbang, JSCloak marker, strict-mode directive, and JavaScript syntax, and does not disable VM compilation or change the VM image. The selected loader obfuscation level still applies.
+
+`--loader-obfuscation` applies source-level transforms to the assembled JavaScript loader independently of `--no-minify`: `off` disables them, `standard` (default) conceals eligible strings in a lazy split pool, and `aggressive` also flattens the generated string-decoder helper. This changes loader source appearance, not the crypto or VM security guarantees.
 
 The separate `--no-vm` AST-only mode is outside both VM preset guarantees. It does not receive the whole-program virtualization contract. The AST transformation switches (`--no-rename`, `--no-const-enc`, and `--no-flatten`) affect eligible source transformations or launcher snippets. They are not controls for VM dispatcher diversification, VM constant-pool encryption, or backend handler representation. Pre-compilation renaming may change source-level names that are later represented in the VM image, but it does not select or rewrite the VM instruction schema.
 
@@ -144,7 +146,7 @@ Choose the profile explicitly when portability is required:
 node jscloak.js ./src/index.js --preset standard --profile portable --output ./dist/index.portable.js
 ```
 
-The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](SECURITY.md).
+The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](docs/SECURITY.md).
 
 ### VM eligibility and locked artifacts
 
@@ -171,7 +173,20 @@ node ./dist/index.locked.js --forget
 
 Storage uses Linux Secret Service (`secret-tool`), Windows Credential Manager, or macOS Keychain. If the platform credential store is unavailable, JSCloak does not fall back to a plaintext file. Remembering is a convenience feature, not a second factor; the DEK remains accessible according to the current user's OS credential-store permissions.
 
-The `--key` meaning is a breaking change: it now enables encrypted packaging with a generated 32-byte recovery key and takes no argument. The former proof-only behaviour is isolated behind `--legacy-key-proof` for standard, non-locked artifacts; that proof is not encryption. Ordinary obfuscation and locked-format details are described in [SECURITY.md](SECURITY.md) and the [locked-artifact format specification](docs/LOCKED_ARTIFACT_FORMAT.md).
+### Detached artifact signatures
+
+For publisher-authenticity checks, create a detached Ed25519 signature after building the protected artifact and verify it with trusted public keys before running the artifact:
+
+```sh
+node jscloak.js sign ./dist/index.locked.js --key ./release-private.pem
+node jscloak.js verify ./dist/index.locked.js --key ./trusted-publisher.pem
+```
+
+The default sidecar is `index.locked.js.sig.json`. Keep the private signing key outside the artifact and under release-process control. Verification keys must come from a trusted channel independent of the artifact. Multiple `--key` options can be supplied to `verify` during key rotation. Signing binds the exact artifact bytes through a streamed SHA-256 digest and Ed25519 signature. Encrypted PEM private keys may use `JSCLOAK_SIGNING_KEY_PASSPHRASE`; the passphrase is removed from the signing process environment before key import.
+
+Verification is a separate command: running `node ./dist/index.locked.js` directly does not verify its sidecar. A party able to replace the artifact can also replace its loader, so the verifier itself and trusted keys must be obtained through a trusted channel. Detached signatures detect artifact changes only when verification is performed; they do not prevent a process owner from inspecting or patching runtime memory, and they do not provide rollback protection for older valid artifacts.
+
+The `--key` meaning is a breaking change: it now enables encrypted packaging with a generated 32-byte recovery key and takes no argument. The former proof-only behaviour is isolated behind `--legacy-key-proof` for standard, non-locked artifacts; that proof is not encryption. Ordinary obfuscation and locked-format details are described in [SECURITY.md](docs/SECURITY.md) and the [locked-artifact format specification](docs/LOCKED_ARTIFACT_FORMAT.md).
 
 ## CLI reference
 
@@ -198,7 +213,8 @@ The `--key` meaning is a breaking change: it now enables encrypted packaging wit
 | `--no-compile` | Skip native compilation where the selected profile permits it. |
 | `--no-wasm` | Skip the portable WebAssembly VM tier. Portable locked artifacts still embed the crypto-only WASM helper needed for password/recipient unlocking. |
 | `--no-vm` | Use the separate AST-only mode, outside the Standard/Maximum VM guarantees. |
-| `--no-minify` | Preserve generated JavaScript formatting and skip final local-name mangling; header and syntax checks remain enabled. |
+| `--no-minify` | Keep expanded formatting and skip final local-name mangling; loader transforms and header/syntax checks remain enabled. |
+| `--loader-obfuscation <level>` | Loader source transforms: `off`, `standard` (default), or `aggressive`; independent of `--no-minify`. |
 | `--selective`, `--vm-only`, `--skip-vm` | Removed. VM-enabled builds require complete whole-module virtualization; use `--no-vm` for the separate AST-only mode. |
 | `--no-rename` | Disable pre-compilation AST identifier renaming and eligible snippet renaming; does not disable VM dispatcher/opcode diversification. |
 | `--no-const-enc` | Disable AST-source and eligible snippet constant transforms; it is not a VM constant-pool encryption switch. |
@@ -237,7 +253,7 @@ When changing compiler or runtime code, add focused regression coverage and run 
 | `src/runtime/` | Runtime templates and hardening logic. |
 | `src/packager.js` | Generated artifact construction. |
 | `tests/` | Unit and integration tests. |
-| `SECURITY.md` | Security model, backend design, evidence, and limitations. |
+| [Security documentation](docs/SECURITY.md) | Security model, backend design, evidence, and limitations. |
 
 ## Security
 
@@ -245,7 +261,7 @@ JSCloak increases the cost of casual inspection; it does not make a client-contr
 
 The native profile reduces the number of packaged execution tiers. The portable profile trades some of that separation for compatibility and includes a more inspectable fallback. Runtime checks and anti-debugging signals can be bypassed and must not be used as the sole basis for trust or authorization.
 
-See [SECURITY.md](SECURITY.md) for the threat model, backend mechanisms, cryptographic limitations, and test evidence.
+See [SECURITY.md](docs/SECURITY.md) for the threat model, backend mechanisms, cryptographic limitations, and test evidence.
 
 ## Contributing
 

@@ -84,7 +84,7 @@ The credential is exactly 32 bytes. It is high-entropy key material, not an arbi
 | 40 | 32 | Wrapped DEK ciphertext |
 | 72 | 16 | Wrapped DEK Poly1305 tag |
 
-The KDF is Argon2id v1.3, output length 32 bytes, with no Argon2 secret or associated-data input. Defaults are 65,536 KiB, three passes, and four lanes. Local parser/adapter bounds are 8 × lanes KiB minimum, 262,144 KiB maximum, 1–10 passes, and 1–16 lanes. Password input is UTF-8 and limited to 1–1,024 bytes. These values are local resource policy, not fields the parser trusts without validation.
+The KDF is Argon2id v1.3, output length 32 bytes, with no Argon2 secret or associated-data input. Defaults are 65,536 KiB, three passes, and four lanes. Local parser/provider bounds are 8 × lanes KiB minimum, 65,536 KiB maximum, 1–10 passes, and 1–16 lanes, with `memoryKiB * passes <= 262,144 KiB-passes` (256 MiB-passes). Password input is UTF-8 and limited to 1–1,024 bytes. These values are local resource policy, not fields the parser trusts without validation. Artifacts above the current bounds, including ones produced under the former 262,144 KiB maximum, are rejected before Argon2 runs.
 
 **Mode 3 — one or more HPKE recipients**
 
