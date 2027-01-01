@@ -497,6 +497,29 @@ function encryptModuleConstants(source, filePath, rng, factory, options = {}) {
     return "[" + fragments.map(([index, fragment]) => `[${index},${JSON.stringify(fragment)}]`).join(",") + "]";
   }
 
+  function foldLargeStringConcatenation(node) {
+    if (!ts.isParenthesizedExpression(node) && !ts.isBinaryExpression(node)) return null;
+    const pending = [node];
+    const parts = [];
+    let byteLength = 0;
+    while (pending.length > 0) {
+      const current = pending.pop();
+      if (ts.isParenthesizedExpression(current)) {
+        pending.push(current.expression);
+      } else if (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        pending.push(current.right);
+        pending.push(current.left);
+      } else if (ts.isStringLiteral(current)) {
+        parts.push(current.text);
+        byteLength += Buffer.byteLength(current.text, "utf8");
+      } else {
+        return null;
+      }
+    }
+    if (byteLength <= 256) return null;
+    return parts.join("");
+  }
+
   function isDirectiveString(node) {
     return (
       ts.isExpressionStatement(node.parent) &&
@@ -518,6 +541,11 @@ function encryptModuleConstants(source, filePath, rng, factory, options = {}) {
     const { factory: f } = context;
 
     function visit(node) {
+      if (stringsOnly) {
+        const folded = foldLargeStringConcatenation(node);
+        if (folded !== null) return f.createStringLiteral(folded);
+      }
+
       if (ts.isPropertyAssignment(node)) {
         const nameNode = ts.isComputedPropertyName(node.name)
           ? ts.visitNode(node.name, visit)

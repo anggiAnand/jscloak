@@ -52,6 +52,22 @@ test("standard conceals and splits eligible strings while preserving execution",
   assert.equal(execute(output), EXPECTED);
 });
 
+test("standard handles deeply chunked payload literals without recursive visitor overflow", () => {
+  const payload = Array.from({ length: 12000 }, (_, index) => `chunk_${String(index).padStart(5, "0")}`).join("");
+  const chunks = Array.from({ length: 12000 }, (_, index) => JSON.stringify(`chunk_${String(index).padStart(5, "0")}`));
+  const source = `#!/usr/bin/env node\n/* Protected by JSCloak */\n"use strict";\nvar payload = (${chunks.join(" + ")});\nmodule.exports = payload.length;\n`;
+  const rng = createRng(991n);
+  const output = obfuscateLoaderArtifact(source, {
+    level: "standard",
+    rng,
+    factory: new NameFactory(rng),
+    filename: "large-loader-obfuscator-test.js",
+  });
+
+  assert.equal(execute(output), payload.length);
+  assert.ok(!output.includes(" + "), "large static string concatenations should be flattened before printing");
+});
+
 test("aggressive flattens the generated decoder and preserves execution", () => {
   const standard = transform("standard");
   const aggressive = transform("aggressive");
