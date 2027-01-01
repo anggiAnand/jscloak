@@ -25,7 +25,8 @@
 #define MAX_AAD_BYTES (1024u * 1024u)
 #define MAX_INFO_BYTES 4096u
 #define MAX_PASSWORD_BYTES 1024u
-#define ARGON2_MAX_MEMORY_KIB (256u * 1024u)
+#define ARGON2_MAX_MEMORY_KIB (64u * 1024u)
+#define ARGON2_MAX_WORK_KIB_PASSES (256u * 1024u)
 #define ARGON2_MAX_PASSES 10u
 #define ARGON2_MAX_LANES 16u
 
@@ -187,7 +188,8 @@ static napi_value argon2id(napi_env env, napi_callback_info info) {
         return throw_type(env, "Argon2id requires a 1-1024 byte password and a 16-byte salt.");
     if (lanes == 0 || lanes > ARGON2_MAX_LANES ||
         passes == 0 || passes > ARGON2_MAX_PASSES ||
-        memory_kib < 8u * lanes || memory_kib > ARGON2_MAX_MEMORY_KIB)
+        memory_kib < 8u * lanes || memory_kib > ARGON2_MAX_MEMORY_KIB ||
+        memory_kib > ARGON2_MAX_WORK_KIB_PASSES / passes)
         return throw_type(env, "Argon2id parameters are outside the accepted limits.");
 
     size_t work_bytes = (size_t)memory_kib * 1024u;

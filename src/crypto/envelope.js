@@ -76,7 +76,8 @@ const ARGON2_DEFAULTS = Object.freeze({
 });
 const ARGON2_LIMITS = Object.freeze({
   minMemoryKiB: 8,
-  maxMemoryKiB: 256 * 1024,
+  maxMemoryKiB: 64 * 1024,
+  maxWorkKiBPasses: 256 * 1024,
   minPasses: 1,
   maxPasses: 10,
   minLanes: 1,
@@ -115,7 +116,8 @@ function validateArgon2Params(params) {
   if (value.lanes < ARGON2_LIMITS.minLanes || value.lanes > ARGON2_LIMITS.maxLanes ||
       value.passes < ARGON2_LIMITS.minPasses || value.passes > ARGON2_LIMITS.maxPasses ||
       value.memoryKiB < Math.max(ARGON2_LIMITS.minMemoryKiB, 8 * value.lanes) ||
-      value.memoryKiB > ARGON2_LIMITS.maxMemoryKiB) {
+      value.memoryKiB > ARGON2_LIMITS.maxMemoryKiB ||
+      value.memoryKiB * value.passes > ARGON2_LIMITS.maxWorkKiBPasses) {
     throw new EnvelopeFormatError("Argon2id parameters exceed the accepted local policy.");
   }
   return value;

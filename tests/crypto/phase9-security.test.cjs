@@ -1046,17 +1046,28 @@ test("[PHASE-9][KDF-01] hostile Argon2 metadata is rejected before the provider 
       return provider.argon2id(...args);
     },
   };
-  const invalid = Buffer.from(valid);
-  const paramsOffset = envelope.FIXED_HEADER_BYTES + envelope.SALT_BYTES;
-  invalid.writeUInt32LE(0xffffffff, paramsOffset);
-
   try {
-    assert.throws(() => openPayload(invalid, { mode: "password", password }, spyProvider),
-      envelope.EnvelopeFormatError);
-    assert.equal(argonCalls, 0, "invalid KDF parameters must be rejected during parsing");
+    const paramsOffset = envelope.FIXED_HEADER_BYTES + envelope.SALT_BYTES;
+    const invalidParameters = [
+      [[0, 64 * 1024 + 1]],
+      [[0, 64 * 1024], [4, 5]],
+      [[0, 0xffffffff]],
+    ];
+    for (const writes of invalidParameters) {
+      const invalid = Buffer.from(valid);
+      try {
+        for (const [offset, value] of writes) {
+          invalid.writeUInt32LE(value, paramsOffset + offset);
+        }
+        assert.throws(() => openPayload(invalid, { mode: "password", password }, spyProvider),
+          envelope.EnvelopeFormatError);
+      } finally {
+        invalid.fill(0);
+      }
+    }
+    assert.equal(argonCalls, 0, "out-of-policy KDF parameters must be rejected before the provider runs");
   } finally {
     valid.fill(0);
-    invalid.fill(0);
     password.fill(0);
   }
 });

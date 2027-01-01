@@ -153,6 +153,8 @@ test("[PHASE-7] WASM crypto matches native RFC/reference outputs for AEAD, HPKE,
     [32, 3, 17],
     [31, 3, 4],
     [256 * 1024 + 1, 3, 4],
+    [64 * 1024 + 1, 1, 4],
+    [32 * 1024, 9, 4],
   ]) {
     assert.throws(() => wasmProvider.argon2id(password, salt, ...args),
       /integer|limits/, "WASM Argon2 adapter must reject invalid parameters before invoking C");
