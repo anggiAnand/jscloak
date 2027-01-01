@@ -35,10 +35,15 @@ const {
 const { serializeLockedPayload, serializePortableLockedPayload } = require("./src/crypto/locked_payload");
 const { sealPayload } = require("./src/crypto/crypto");
 const { finalizeJavaScriptArtifact } = require("./src/runtime/finalizer");
+const {
+  normalizeLoaderObfuscation,
+  obfuscateLoaderArtifact,
+} = require("./src/runtime/loader_obfuscator");
 const { loadNativeProvider } = require("./src/crypto/native_provider");
 const { buildCryptoProvider, OUTPUT: CRYPTO_PROVIDER_OUTPUT } = require("./scripts/build-crypto-provider");
 const { ensureCryptoWasmProvider, OUTPUT: CRYPTO_WASM_PROVIDER_OUTPUT } = require("./scripts/build-crypto-wasm-provider");
 const { createWasmProvider } = require("./src/crypto/wasm_provider");
+const { signArtifact, verifyArtifact } = require("./src/artifact_signature");
 
 const VERSION = "1.0.0";
 
@@ -293,6 +298,7 @@ function protectProject(entryFile, outputFile, options = {}) {
     profile = policy.profile,
     useVm = policy.useVm,
     minify = policy.minify,
+    loaderObfuscation = "standard",
     selective = false,
     vmOnly = [],
     skipVm = [],
@@ -321,6 +327,8 @@ function protectProject(entryFile, outputFile, options = {}) {
     seed = null,
     quiet = false,
   } = options;
+
+  const loaderObfuscationLevel = normalizeLoaderObfuscation(loaderObfuscation);
 
   const hardeningLevel = policy.vmHardening;
   const normalizedProfile = policy.profile;
@@ -820,8 +828,17 @@ function protectProject(entryFile, outputFile, options = {}) {
     });
   }
 
-  // Finalize the complete generated JavaScript launcher once, regardless of
+  // Obfuscate the complete generated JavaScript launcher once, regardless of
   // standard/locked or native/portable packaging. Binary payloads are untouched.
+  stub = obfuscateLoaderArtifact(stub, {
+    level: loaderObfuscationLevel,
+    rng,
+    factory,
+    filename: outputFile,
+  });
+
+  // Finalize the launcher after loader obfuscation. --no-minify controls only
+  // formatting and finalizer mangling; the selected loader transforms still run.
   stub = finalizeJavaScriptArtifact(stub, { minify });
 
   const outPath = path.resolve(outputFile);
@@ -861,6 +878,8 @@ function printHelp() {
 
 Usage:
   node jscloak.js <entry.js|entry.ts> [options]
+  node jscloak.js sign <artifact.js> --key <private-key.pem> [--signature <file>]
+  node jscloak.js verify <artifact.js> --key <trusted-public-key.pem> [--key <trusted-public-key.pem> ...] [--signature <file>]
 
 Options:
   -o, --output <file>         Output protected .js file path
@@ -884,7 +903,8 @@ Options:
   --no-compile                Skip native .node compilation (portable profile only)
   --no-wasm                   Skip WebAssembly (.wasm) middle-tier compilation
   --no-vm                     Use the separate AST-only mode (outside Standard/Maximum VM guarantees)
-  --no-minify                 Keep generated JavaScript readable; final header and syntax checks still run
+  --no-minify                 Keep expanded formatting; loader transforms still run
+  --loader-obfuscation <level> Loader transforms: off, standard (default), or aggressive
   --selective / --vm-only / --skip-vm
                               Removed: VM builds now require whole-program virtualization
   --no-rename                 Disable pre-compilation AST identifier renaming and eligible snippet renaming
@@ -902,6 +922,62 @@ Runtime Environment Toggles (Portable profile only):
   JSCLOAK_FALLBACK=1          Skip .node & .wasm and run pure-JS fallback
   JSCLOAK_SUPPRESS_FALLBACK_WARNING=1  Suppress the runtime fallback notice
 `);
+}
+
+function parseSignatureCommand(argv, command) {
+  const options = { artifactPath: null, keyPaths: [], signaturePath: null };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error("Missing value for " + arg);
+      return argv[++i];
+    };
+    if (arg === "--key") options.keyPaths.push(next());
+    else if (arg === "--signature") options.signaturePath = next();
+    else if (arg.startsWith("-")) throw new Error("Unknown " + command + " option: " + arg);
+    else if (!options.artifactPath) options.artifactPath = arg;
+    else throw new Error("Unexpected " + command + " argument: " + arg);
+  }
+  if (!options.artifactPath) throw new Error(command + " requires an artifact path.");
+  if (command === "sign" && options.keyPaths.length !== 1) {
+    throw new Error("sign requires exactly one --key <private-key.pem>.");
+  }
+  if (command === "verify" && options.keyPaths.length < 1) {
+    throw new Error("verify requires at least one trusted --key <public-key.pem>.");
+  }
+  if (command === "sign" && options.keyPaths.length > 1) {
+    throw new Error("sign accepts exactly one private key.");
+  }
+  return options;
+}
+
+function runSignatureCommand(command, argv) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    if (command === "sign") {
+      console.log("Usage: jscloak sign <artifact.js> --key <private-key.pem> [--signature <file>]");
+      console.log("Optional encrypted-key passphrase: JSCLOAK_SIGNING_KEY_PASSPHRASE");
+    } else {
+      console.log("Usage: jscloak verify <artifact.js> --key <trusted-public-key.pem> [--key <trusted-public-key.pem> ...] [--signature <file>]");
+    }
+    return 0;
+  }
+  const options = parseSignatureCommand(argv, command);
+  if (command === "sign") {
+    const output = signArtifact({
+      artifactPath: options.artifactPath,
+      privateKeyPath: options.keyPaths[0],
+      signaturePath: options.signaturePath,
+    });
+    console.log("[+] Wrote detached artifact signature: " + output);
+    return 0;
+  }
+  const result = verifyArtifact({
+    artifactPath: options.artifactPath,
+    publicKeyPaths: options.keyPaths,
+    signaturePath: options.signaturePath,
+  });
+  console.log("[+] Artifact signature verified (" + result.keyId + ").");
+  return 0;
 }
 
 function parseArgs(argv) {
@@ -942,6 +1018,7 @@ function parseArgs(argv) {
     enableConstEnc: true,
     enableFlatten: true,
     minify: true,
+    loaderObfuscation: "standard",
     debugTelemetry: false,
     forceRecloak: false,
     seed: null,
@@ -994,6 +1071,7 @@ function parseArgs(argv) {
     else if (a === "--no-wasm") opts.compileWasm = false;
     else if (a === "--no-vm") opts.useVm = false;
     else if (a === "--no-minify") opts.minify = false;
+    else if (a === "--loader-obfuscation") opts.loaderObfuscation = nextVal();
     else if (a === "--selective") opts.selective = true;
     else if (a === "--vm-only") {
       opts.vmOnly = nextVal().split(",").map((s) => s.trim()).filter(Boolean);
@@ -1121,6 +1199,10 @@ async function interactivePrompt() {
 
 async function main() {
   try {
+    const command = process.argv[2];
+    if (command === "sign" || command === "verify") {
+      return runSignatureCommand(command, process.argv.slice(3));
+    }
     let opts;
     if (process.argv.length <= 2) {
       opts = await interactivePrompt();

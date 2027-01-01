@@ -437,8 +437,13 @@ function modInverse256(a) {
   throw new Error("No inverse mod 256");
 }
 
-function encryptModuleConstants(source, filePath, rng, factory) {
+function encryptModuleConstants(source, filePath, rng, factory, options = {}) {
   const ts = getTypeScript();
+  const shouldEncodeString = typeof options.shouldEncodeString === "function"
+    ? options.shouldEncodeString
+    : () => true;
+  const stringsOnly = options.stringsOnly === true;
+  const splitPoolEntries = options.splitPoolEntries === true;
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
 
   const fnName = factory.fresh("_dec");
@@ -471,6 +476,25 @@ function encryptModuleConstants(source, filePath, rng, factory) {
       f.createNumericLiteral(idx),
       f.createNumericLiteral(kind),
     ]);
+  }
+
+  function encodePoolEntry(hex) {
+    if (!splitPoolEntries || hex.length < 32) return JSON.stringify(hex);
+    const maxParts = Math.min(4, Math.floor(hex.length / 8));
+    const partCount = rng.int(2, Math.max(2, maxParts));
+    const boundaries = [0];
+    for (let i = 1; i < partCount; i++) {
+      const minCut = boundaries[i - 1] + 8;
+      const maxCut = hex.length - (partCount - i) * 8;
+      boundaries.push(rng.int(minCut, Math.max(minCut, maxCut)));
+    }
+    boundaries.push(hex.length);
+    const fragments = [];
+    for (let i = 0; i < partCount; i++) {
+      fragments.push([i, hex.slice(boundaries[i], boundaries[i + 1])]);
+    }
+    rng.shuffle(fragments);
+    return "[" + fragments.map(([index, fragment]) => `[${index},${JSON.stringify(fragment)}]`).join(",") + "]";
   }
 
   function isDirectiveString(node) {
@@ -531,15 +555,21 @@ function encryptModuleConstants(source, filePath, rng, factory) {
       }
 
       if (ts.isStringLiteral(node)) {
-        if (isDirectiveString(node) || isExternalRequireArg(node)) return node;
+        if (
+          isDirectiveString(node) ||
+          isExternalRequireArg(node) ||
+          !shouldEncodeString(node.text, node)
+        ) return node;
         return makeDecCall(f, 0, Buffer.from(node.text, "utf8"));
       }
 
       if (ts.isNoSubstitutionTemplateLiteral(node)) {
+        if (!shouldEncodeString(node.text, node)) return node;
         return makeDecCall(f, 0, Buffer.from(node.text, "utf8"));
       }
 
       if (ts.isTemplateExpression(node)) {
+        if (stringsOnly) return ts.visitEachChild(node, visit, context);
         // Convert `a${x}b` into _dec(...) + String(x) + _dec(...)
         const parts = [];
         if (node.head.text.length > 0) {
@@ -561,6 +591,7 @@ function encryptModuleConstants(source, filePath, rng, factory) {
       }
 
       if (ts.isNumericLiteral(node)) {
+        if (stringsOnly) return node;
         const val = Number(node.text);
         if (Number.isFinite(val) && (!Number.isInteger(val) || Math.abs(val) > 15)) {
           const buf = Buffer.allocUnsafe(8);
@@ -571,6 +602,7 @@ function encryptModuleConstants(source, filePath, rng, factory) {
       }
 
       if (ts.isRegularExpressionLiteral(node)) {
+        if (stringsOnly) return node;
         const raw = node.text;
         const lastSlash = raw.lastIndexOf("/");
         const pat = raw.slice(1, lastSlash);
@@ -597,12 +629,18 @@ function encryptModuleConstants(source, filePath, rng, factory) {
   }
 
   const keyArr = `[${Array.from(key).join(",")}]`;
+  const tableCode = "[" + hexItems.map(encodePoolEntry).join(",") + "]";
   const decoderHeader = `
-var ${tblName} = ${JSON.stringify(hexItems)};
+var ${tblName} = ${tableCode};
 var ${cacheName} = {};
 function ${fnName}(_i, _knd) {
   if (Object.prototype.hasOwnProperty.call(${cacheName}, _i)) return ${cacheName}[_i];
   var _hx = ${tblName}[_i];
+  if (Array.isArray(_hx)) {
+    var _parts = [];
+    for (var _pi = 0; _pi < _hx.length; _pi++) _parts[_hx[_pi][0]] = _hx[_pi][1];
+    _hx = _parts.join("");
+  }
   var _n = _hx.length >> 1;
   var _raw = new Uint8Array(_n);
   var _k = ${keyArr};
@@ -631,11 +669,13 @@ function ${fnName}(_i, _knd) {
     return {
       source: lines[0] + "\n" + decoderHeader + "\n" + lines.slice(1).join("\n"),
       skipFnNames: new Set([fnName]),
+      decoderName: fnName,
     };
   }
   return {
     source: decoderHeader + "\n" + bodyCode,
     skipFnNames: new Set([fnName]),
+    decoderName: fnName,
   };
 }
 
@@ -820,10 +860,11 @@ function hasLexicalBlockDecls(ts, stmts) {
   );
 }
 
-function flattenModuleControlFlow(source, filePath, rng, factory, skipFnNames) {
+function flattenModuleControlFlow(source, filePath, rng, factory, skipFnNames, includeFnNames) {
   const ts = getTypeScript();
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
   const skip = skipFnNames || new Set();
+  const include = includeFnNames ? new Set(includeFnNames) : null;
 
   const transformer = (context) => {
     const { factory: f } = context;
@@ -1019,6 +1060,7 @@ function flattenModuleControlFlow(source, filePath, rng, factory, skipFnNames) {
       ) {
         const fnName = updated.name && ts.isIdentifier(updated.name) ? updated.name.text : null;
         if (fnName && skip.has(fnName)) return updated;
+        if (include && (!fnName || !include.has(fnName))) return updated;
         const stmts = updated.body.statements;
         const hasBranch = stmts.some(
           (s) =>

@@ -23,7 +23,9 @@ import "./crypto/phase7-hardening.test.cjs";
 import "./crypto/phase8-intermediate.test.cjs";
 import "./crypto/phase8-credential-ux.test.cjs";
 import "./crypto/phase9-security.test.cjs";
+import "./crypto/phase10-signature.test.cjs";
 import "./crypto/m1-zeroization.test.cjs";
+import "./loader-obfuscator.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
