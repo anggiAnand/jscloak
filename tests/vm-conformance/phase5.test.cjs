@@ -93,6 +93,9 @@ function buildBundle(dir, name, options = {}) {
     "--profile", options.profile || (options.nativeOnly ? "native" : "portable"),
     "--vm-hardening", "standard",
     "--anti-debug-policy", options.nativeOnly ? "enforce" : "observe",
+    // These tests inspect payload-key declarations directly; loader obfuscation
+    // has dedicated coverage in tests/loader-obfuscator.test.cjs.
+    "--loader-obfuscation", "off",
   ];
   if (options.noWasm) args.push("--no-wasm");
   if (options.keyed) {
