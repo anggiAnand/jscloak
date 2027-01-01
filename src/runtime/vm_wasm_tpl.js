@@ -1,7 +1,8 @@
 "use strict";
 
-const { OPCODE_NAMES } = require("../vm_compiler");
-const { buildCImageValidator } = require("../vm_image");
+const { OPCODE_NAMES, FUSED_BINARY_OPS } = require("../vm_compiler");
+const { VM_FUSED_BINARY_OPCODE_NAMES } = require("../vm_image");
+const { buildCImageValidator, getVmFusedOpcodeNames } = require("../vm_image");
 const {
   normalizeHardeningLevel,
   crc32Buf,
@@ -18,7 +19,7 @@ const {
   buildDispatchPlan,
 } = require("./vm_hardening");
 
-function emitHardenedWasmHandlers(plan, rng) {
+function emitHardenedWasmHandlers(plan, rng, activeFusedNames = FUSED_BINARY_OPS) {
   const va = "_wva";
   const vb = "_wvb";
   const intense = plan.intense;
@@ -143,6 +144,7 @@ static int32_t wh_SWAP(WExecCtx *ctx) {
 static int32_t wh_NEW_OBJ(WExecCtx *ctx) { (void)ctx; W_REQUIRE_STK(1u); g_stk[g_sp++] = h_obj(); return 0; }
 static int32_t wh_NEW_ARR(WExecCtx *ctx) {
   uint16_t cnt = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP(cnt);
   int32_t ah = h_arr((uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
   g_sp -= cnt;
   W_REQUIRE_STK(1u);
@@ -271,10 +273,18 @@ static int32_t wh_FOR_IN_KEYS(WExecCtx *ctx) {
   int32_t o = g_stk[--g_sp];
   W_TRY_END_PUSH(h_forin(o));
 }
-#undef W_REQUIRE_STK
-#undef W_REQUIRE_POP
-#undef W_REQUIRE_TRYS
 `;
+
+  const fusedBinaryIds = new Map(FUSED_BINARY_OPS.map((name, index) => [name, index]));
+  const activeFusedSet = new Set(activeFusedNames);
+  const fusedHandlers = FUSED_BINARY_OPS.filter((name) => activeFusedSet.has(name)).map((name) => `
+static int32_t wh_CONST_PAIR_${name}(WExecCtx *ctx) {
+  uint16_t left_idx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  uint16_t right_idx = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  int32_t left = h_const(left_idx);
+  int32_t right = h_const(right_idx);
+  W_TRY_END_PUSH(h_bin(${fusedBinaryIds.get(name)}u, left, right));
+}`).join("\n");
 
   const wHandlerName = (opName) => {
     if (["NEG", "POS", "NOT", "BIT_NOT", "TYPEOF", "VOID"].includes(opName)) return "wh_UNARY";
@@ -402,6 +412,10 @@ static int32_t ${cname}(WExecCtx *ctx) {
 typedef int32_t (*WOpFn)(WExecCtx *);
 ${trapFns.join("\n")}
 ${coreHandlers}
+${fusedHandlers}
+#undef W_REQUIRE_STK
+#undef W_REQUIRE_POP
+#undef W_REQUIRE_TRYS
 ${cloneFns.join("\n")}
 
 static const WOpFn w_disp[256] = {
@@ -452,7 +466,22 @@ ${arms.map((a, idx) => `    ${idx === 0 ? "if" : "else if"} (${a.cond}) {${a.bod
 `;
 }
 
-function emitBaselineWasmExec() {
+function emitBaselineWasmExec(activeFusedNames = FUSED_BINARY_OPS) {
+  const activeFusedSet = new Set(activeFusedNames);
+  const fusedBaselineBranches = FUSED_BINARY_OPS.filter((name) => activeFusedSet.has(name)).map((name) => {
+    const index = FUSED_BINARY_OPS.indexOf(name);
+    return `
+    } else if (op == JSC_OP_CONST_PAIR_${name}) {
+      uint16_t left_idx = ru16(code + ip); ip += 2u;
+      uint16_t right_idx = ru16(code + ip); ip += 2u;
+      int32_t left = h_const(left_idx);
+      int32_t right = h_const(right_idx);
+      int32_t result = h_bin(${index}u, left, right);
+      CHECK_WERR();
+      BASE_REQUIRE_STK(1u);
+      g_stk[g_sp++] = result;
+`;
+  }).join("");
   return `
 __attribute__((export_name("jsc_exec")))
 int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent_env_h, int32_t self_h, int32_t ctx_h) {
@@ -497,7 +526,7 @@ int32_t jsc_exec(uint32_t fn_idx, int32_t this_h, int32_t args_h, int32_t parent
       uint16_t idx = ru16(code + ip); ip += 2;
       BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = h_const(idx);
-    } else if (op == JSC_OP_GET_LOC) {
+${fusedBaselineBranches}    } else if (op == JSC_OP_GET_LOC) {
       uint16_t s = ru16(code + ip); ip += 2;
       BASE_REQUIRE_STK(1u);
       g_stk[g_sp++] = h_get_slot(env_h, 0, s);
@@ -712,7 +741,15 @@ function buildWasmCSource(vmImageBuf, opcodes, rng, options = {}) {
   const externalProof = options.externalProof || null;
   const imp = options.importMap || createWasmImportMap(rng);
 
-  const plan = buildDispatchPlan(OPCODE_NAMES, opcodes, rng, level);
+  const activeFusedOpcodeNames = getVmFusedOpcodeNames(vmImageBuf, opcodes);
+  const activeFusedNames = activeFusedOpcodeNames.map((name) => name.slice("CONST_PAIR_".length));
+  const activeFusedSet = new Set(activeFusedOpcodeNames);
+  const runtimeOpcodeNames = OPCODE_NAMES.filter((name) =>
+    !VM_FUSED_BINARY_OPCODE_NAMES.includes(name) || activeFusedSet.has(name)
+  );
+  const plan = buildDispatchPlan(runtimeOpcodeNames, opcodes, rng, level, {
+    cloneOpcodes: activeFusedOpcodeNames,
+  });
   const dispXor = hardened ? rng.int(1, 254) : 0;
 
   const dispPacked = Buffer.alloc(256);
@@ -755,7 +792,9 @@ function buildWasmCSource(vmImageBuf, opcodes, rng, options = {}) {
     .map(([name, val]) => `#define JSC_OP_${name} ${val}`)
     .join("\n");
 
-  const execImpl = hardened ? emitHardenedWasmHandlers(plan, rng) : emitBaselineWasmExec();
+  const execImpl = hardened
+    ? emitHardenedWasmHandlers(plan, rng, activeFusedNames)
+    : emitBaselineWasmExec(activeFusedNames);
 
   return `
 #include <stdint.h>
@@ -939,7 +978,7 @@ static void put_u32_le(uint8_t *dst, uint32_t v) {
   dst[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
-${buildCImageValidator({ wasm: true })}
+${buildCImageValidator({ wasm: true, fusedOpcodeNames: activeFusedOpcodeNames })}
 
 __attribute__((export_name("jsc_init")))
 int32_t jsc_init(uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5, uint32_t p6, uint32_t p7) {
@@ -1003,8 +1042,8 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   }
 
   uint32_t validated_nc = 0u, validated_nf = 0u;
-  uint32_t validated_functions_off = 0u;
-  if (!jsc_validate_vm_image(plain + 16u + 256u, exp_ml, &validated_nc, &validated_nf, &validated_functions_off)) {
+  uint32_t validated_constants_off = 0u, validated_functions_off = 0u;
+  if (!jsc_validate_vm_image(plain + 16u + 256u, exp_ml, &validated_nc, &validated_nf, &validated_constants_off, &validated_functions_off)) {
     w_memset(plain, 0u, len);
     return 0;
   }
@@ -1013,8 +1052,8 @@ ${emitShareAReconstructC(km.shareA, "_kva", "_kvb", rng, intense)}
   w_disp_xor = ${mbaConst32Expr(dispXor, "_kva", "_kvb", rng, intense)} & 0xffu;
   w_run_salt = ${mbaConst32Expr(plan.runSalt, "_kva", "_kvb", rng, intense)};
 
-  uint32_t off = 16u + 256u;
-  uint32_t nc = validated_nc; off += 4u;
+  uint32_t off = 16u + 256u + validated_constants_off;
+  uint32_t nc = validated_nc;
   for (uint32_t i = 0; i < nc; i++) {
     uint8_t tag = plain[off++];
     if (tag <= 3) {

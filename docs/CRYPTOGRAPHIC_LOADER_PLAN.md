@@ -3,7 +3,7 @@
 **Document type:** Implementation plan and architectural decision record  
 **Status:** Phases 0–9 are complete. The integrated M1/provider-zeroization and native-loader correction revision `ebd2e113` passed the full six-job Ubuntu 24.04 / Windows 2022 / macOS 26 × Node 22/24 hosted matrix in [run 52927751150](https://github.com/anggiAnand/jscloak/actions/runs/52927751150). The final local suite passed 146/146 on Arch Linux / Node 26.14.0; the Phase 5 locked-loader suite passed 3/3. Phase 10 source review and documentation cross-check are complete; final PR checks and merge to `main` are the remaining closeout steps.
 **Work branch:** experimental/crypto-loader  
-**Plan location:** Repository root  
+**Plan location:** Repository documentation directory (`docs/`)
 **Stable baseline:** b1b92a1 (origin/testing and origin/main at plan creation)  
 **Last updated:** 2026-12-31
 
@@ -14,7 +14,7 @@
 - **Phase 0 — Complete.** The experimental branch was created from `origin/testing` at `b1b92a1`, pushed, and verified independently from `main` and `testing`. The CI baseline and the macOS runner-capacity limitation are recorded below.
 - **Phase 1 — Complete.** Repository, fallback, legacy CLI, compiler-eligibility, profile, and local toolchain audit is documented in [`CRYPTOGRAPHIC_LOADER_AUDIT.md`](CRYPTOGRAPHIC_LOADER_AUDIT.md). No source behavior was changed.
 - **Phase 2 — Provider evidence recorded; implementation risk accepted.** The HACL/Monocypher candidate passed the recorded native/WASM vector spike. HACL's HPKE API is experimental; this risk is accepted and isolated behind an adapter rather than used to gate Phase 4. Cross-platform qualification remains follow-up work. See [CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md](CRYPTOGRAPHIC_LOADER_PROVIDER_SPIKE.md).
-- **Phase 3 — Complete.** The v1 envelope, canonical serializer/parser, authenticated context, format specification, golden header, and malformed-input tests are implemented. See [CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md).
+- **Phase 3 — Complete.** The v1 envelope, canonical serializer/parser, authenticated context, format specification, golden header, and malformed-input tests are implemented. See [CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md).
 - **Phase 4 — Complete as a cryptographic foundation.** Native Node-API C adapter, payload AEAD, symmetric/password/recipient key envelopes, generated recovery-key API, provider pinning, and all-mode round-trip/vector tests are implemented. The native addon exports only the two Node-API registration symbols.
 - **Phase 5 — Implemented and hosted-qualified.** Dedicated minimal loader, locked payload framing, explicit packager selector, CLI modes for key/password/recipients, authenticated native VM handoff, and static/runtime tests are implemented. The old proof-only behavior is explicitly isolated behind `--legacy-key-proof`; hosted Ubuntu/Windows Node 22/24 qualification passed as recorded below.
 - **Verification:** `npm test` passed **86/86** on the Arch Linux x86_64 development machine with Node 26.14.0 after Phase 5 integration. The focused Phase 5 loader suite passed **3/3**; legacy Phase 5/6 conformance checks passed after migration to the explicit legacy flag. A dedicated Ubuntu/Windows Node 22/24 GitHub Actions run remains pending; macOS is deliberately excluded from that run.
@@ -676,7 +676,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 ### Phase 3 — Envelope specification and reference parser
 
-**Execution status:** Complete. See [CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md).
+**Execution status:** Complete. See [CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md).
 
 **Tasks**
 - [x] Define canonical binary fields, lengths, byte order, suite IDs, versioning, and size limits.
@@ -688,7 +688,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - [x] Add malformed, truncated, duplicate-recipient, overflow, unknown-version, inconsistent-length, and oversized-input tests.
 
 **Deliverables**
-- [x] Versioned envelope specification: `docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md`.
+- [x] Versioned envelope specification: `CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md`.
 - [x] Reference serializer/parser: `src/crypto/envelope.js`.
 - [x] Golden binary header fixture in `tests/crypto/phase3-4.test.cjs`.
 - [x] Malformed-input test suite.
@@ -985,7 +985,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 - [x] Update README CLI documentation and explain the distinction between ordinary obfuscation and encrypted packaging.
 - [x] Update SECURITY.md with threat model, cryptographic construction, runtime/profile behavior, memory limitations, remember/forget behavior, and residual risks.
 - [x] Update DEVELOPMENT_ROADMAP.md with milestone state and next actions, distinguishing this plan's Phase 10 from the VM-image-fuzzing roadmap phase.
-- [x] Add the envelope and key-management specification at `docs/LOCKED_ARTIFACT_FORMAT.md`.
+- [x] Add the envelope and key-management specification at `LOCKED_ARTIFACT_FORMAT.md`.
 - [x] Document CLI breaking changes from legacy `--key` to high-entropy key mode and the new `--password` mode.
 - [x] Record provider versions, licenses, supported runtimes, known caveats, and reproducible tests in vendor notes, SECURITY, README, and the format specification.
 - [x] Review the complete experimental source/test diff and the final integrated six-job hosted matrix; M1 is qualified on the exact source revision `ebd2e113` in run 52927751150.
@@ -993,7 +993,7 @@ The workstream is split into gated phases. Do not implement every runtime and ke
 
 **Deliverables**
 - [x] User documentation (README and SECURITY updated).
-- [x] Maintainer format/provider notes (`docs/LOCKED_ARTIFACT_FORMAT.md` and vendor pin/licence notes).
+- [x] Maintainer format/provider notes (`LOCKED_ARTIFACT_FORMAT.md` and vendor pin/licence notes).
 - [x] Review-ready experimental branch; source review and M1 six-job CI gate passed.
 
 **Exit criteria**
@@ -1109,7 +1109,7 @@ For non-locked artifacts:
 - [x] ChaCha20-Poly1305 implementation passes RFC 8439 test vectors.
 - [x] Argon2id works through native and WASM providers and is included in the Node 22/24 hosted Phase 9 matrix.
 - [x] HPKE implementation passes the selected RFC 9180 base-mode sequence-zero vectors and native/WASM differential checks.
-- [x] Versioned envelope and AAD contract are specified in `docs/LOCKED_ARTIFACT_FORMAT.md`.
+- [x] Versioned envelope and AAD contract are specified in `LOCKED_ARTIFACT_FORMAT.md`.
 - [x] Fresh per-build DEK and key-envelope modes work in the local and cross-platform suites.
 - [x] `--key`, `--password`, and `--recipients` are unambiguous and tested.
 - [x] Legacy `buildExternalProof()` is isolated from locked packaging behind `--legacy-key-proof`.
@@ -1133,7 +1133,7 @@ For non-locked artifacts:
 
 **Branch:** experimental/crypto-loader  
 **Base:** latest verified origin/testing at plan creation (b1b92a1).  
-**Plan file:** CRYPTOGRAPHIC_LOADER_PLAN.md at the repository root.
+**Plan file:** `docs/CRYPTOGRAPHIC_LOADER_PLAN.md`.
 
 All implementation work for this feature stayed on `experimental/crypto-loader` until closeout. The final target is a direct merge into `main`, as explicitly authorized by the user after source review and passing CI. Do not merge through or alter `testing`. Preserve the feature branch's commit history with a merge commit; do not force-update either branch.
 

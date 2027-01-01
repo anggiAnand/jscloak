@@ -13,6 +13,7 @@ const {
   createRng,
   NameFactory,
   renameModuleAST,
+  renameBlockScopedFunctionsOnly,
   encryptModuleConstants,
   flattenModuleControlFlow,
 } = require("./src/ast_obf");
@@ -30,13 +31,20 @@ const {
   createBundleMeta,
   buildExternalProof,
   buildBundleStub,
+  assertCompleteVmPackageInputs,
 } = require("./src/packager");
 const { serializeLockedPayload, serializePortableLockedPayload } = require("./src/crypto/locked_payload");
 const { sealPayload } = require("./src/crypto/crypto");
+const { finalizeJavaScriptArtifact } = require("./src/runtime/finalizer");
+const {
+  normalizeLoaderObfuscation,
+  obfuscateLoaderArtifact,
+} = require("./src/runtime/loader_obfuscator");
 const { loadNativeProvider } = require("./src/crypto/native_provider");
 const { buildCryptoProvider, OUTPUT: CRYPTO_PROVIDER_OUTPUT } = require("./scripts/build-crypto-provider");
 const { ensureCryptoWasmProvider, OUTPUT: CRYPTO_WASM_PROVIDER_OUTPUT } = require("./scripts/build-crypto-wasm-provider");
 const { createWasmProvider } = require("./src/crypto/wasm_provider");
+const { signArtifact, verifyArtifact } = require("./src/artifact_signature");
 
 const VERSION = "1.0.0";
 
@@ -90,7 +98,7 @@ function ensureCryptoProvider() {
   return loadNativeProvider();
 }
 
-function getLockedVmEligibilityDiagnostics(modules, vmResult) {
+function getVmEligibilityDiagnostics(modules, vmResult) {
   const diagnostics = [];
   if (!vmResult || !Array.isArray(modules)) {
     return ["<bundle> :: <module entry> — VM compiler did not return a complete bundle result"];
@@ -126,20 +134,177 @@ function getLockedVmEligibilityDiagnostics(modules, vmResult) {
   return [...new Set(diagnostics)];
 }
 
+function normalizePreset(value) {
+  const preset = String(value === undefined || value === null ? "standard" : value).toLowerCase();
+  if (preset !== "standard" && preset !== "maximum") {
+    throw new Error(`Invalid preset '${value}'. Expected 'standard' or 'maximum'.`);
+  }
+  return preset;
+}
+
+/**
+ * Resolve user-facing policy once. The returned configuration contains no VM
+ * instruction assumptions; image/runtime compatibility comes from the
+ * compiler's vmCapabilities descriptor after compilation.
+ */
+function resolveBuildPolicy(options = {}) {
+  const preset = normalizePreset(options.preset);
+  const profileSpecified = typeof options.profileSpecified === "boolean"
+    ? options.profileSpecified
+    : Object.prototype.hasOwnProperty.call(options, "profile") &&
+      options.profile !== undefined && options.profile !== null;
+  const hardeningSpecified = typeof options.vmHardeningSpecified === "boolean"
+    ? options.vmHardeningSpecified
+    : Object.prototype.hasOwnProperty.call(options, "vmHardening") &&
+      options.vmHardening !== undefined && options.vmHardening !== null;
+  const requestedProfile = String(
+    options.profile === undefined || options.profile === null ? "native" : options.profile
+  ).toLowerCase();
+  if (requestedProfile !== "native" && requestedProfile !== "portable") {
+    throw new Error(`Invalid build profile '${options.profile}'. Expected 'native' or 'portable'.`);
+  }
+  const useVm = options.useVm !== false;
+  const compileNative = options.compileNative !== false;
+  const compileWasm = options.compileWasm !== false;
+  const minify = options.minify !== false;
+  const requestedHardening = normalizeHardeningLevel(
+    options.vmHardening === undefined || options.vmHardening === null
+      ? "standard"
+      : options.vmHardening
+  );
+
+  if (preset === "maximum") {
+    if (profileSpecified && requestedProfile !== "native") {
+      throw new Error("The Maximum preset is native-only and cannot be combined with --profile portable.");
+    }
+    if (!useVm) {
+      throw new Error("The Maximum preset requires VM compilation; --no-vm is contradictory. Use AST-only mode without --preset maximum.");
+    }
+    if (!compileNative) {
+      throw new Error("The Maximum preset requires native compilation; --no-compile is contradictory.");
+    }
+    if (hardeningSpecified && requestedHardening !== "intense") {
+      throw new Error("The Maximum preset requires --vm-hardening intense; remove the conflicting hardening override.");
+    }
+    return Object.freeze({
+      preset,
+      profile: "native",
+      useVm: true,
+      compileNative: true,
+      compileWasm: false,
+      vmHardening: "intense",
+      minify,
+    });
+  }
+
+  return Object.freeze({
+    preset,
+    profile: requestedProfile,
+    useVm,
+    compileNative,
+    compileWasm,
+    vmHardening: requestedHardening,
+    minify,
+  });
+}
+
+function supportsCurrentStackImage(value) {
+  return value.architecture === "stack" &&
+    value.imageFormat === "jsc-vm" &&
+    value.operandEncoding === "schema-defined-little-endian" &&
+    ((value.imageFormatVersion === 1 && value.instructionSchema === "jsc-opcode-schema-v1") ||
+      (value.imageFormatVersion === 2 && value.instructionSchema === "jsc-opcode-schema-v2"));
+}
+
+// Adapter compatibility is tuple-specific. A backend name alone does not
+// prove that its parser/interpreter understands a particular architecture,
+// image format, version, schema, or operand encoding. New image families must
+// be opted into by the backends that actually implement them.
+const VM_BACKEND_ADAPTERS = Object.freeze({
+  native: Object.freeze({ supports: supportsCurrentStackImage }),
+  wasm: Object.freeze({ supports: supportsCurrentStackImage }),
+  javascript: Object.freeze({ supports: supportsCurrentStackImage }),
+});
+
+function validateVmCapabilities(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("VM compiler returned an invalid image capability descriptor.");
+  }
+  const textField = (key) => {
+    const field = value[key];
+    if (typeof field !== "string" || field.length < 1 || field.length > 128) {
+      throw new Error(`VM compiler returned an invalid '${key}' capability field.`);
+    }
+    return field;
+  };
+  if (!Number.isSafeInteger(value.imageFormatVersion) ||
+      value.imageFormatVersion < 1 || value.imageFormatVersion > 0xffff) {
+    throw new Error("VM compiler returned an invalid image-format version capability.");
+  }
+  if (!Array.isArray(value.supportedBackends) || value.supportedBackends.length < 1 ||
+      value.supportedBackends.length > 16 ||
+      value.supportedBackends.some((backend) => typeof backend !== "string" ||
+        backend.length < 1 || backend.length > 64) ||
+      new Set(value.supportedBackends).size !== value.supportedBackends.length) {
+    throw new Error("VM compiler returned an invalid supported-backend capability list.");
+  }
+  const descriptor = {
+    architecture: textField("architecture"),
+    imageFormat: textField("imageFormat"),
+    imageFormatVersion: value.imageFormatVersion,
+    instructionSchema: textField("instructionSchema"),
+    operandEncoding: textField("operandEncoding"),
+    supportedBackends: Object.freeze([...value.supportedBackends]),
+  };
+  const missingAdapters = descriptor.supportedBackends.filter((backend) => !VM_BACKEND_ADAPTERS[backend]);
+  if (missingAdapters.length > 0) {
+    throw new Error(
+      "VM image declares backend(s) without a build adapter: " + missingAdapters.join(", ") + "."
+    );
+  }
+  const incompatibleAdapters = descriptor.supportedBackends.filter((backend) =>
+    !VM_BACKEND_ADAPTERS[backend].supports(descriptor)
+  );
+  if (incompatibleAdapters.length > 0) {
+    throw new Error(
+      "VM image capability combination is not supported by backend adapter(s): " +
+      incompatibleAdapters.join(", ") + "."
+    );
+  }
+  return Object.freeze(descriptor);
+}
+
+function assertVmBackendCapability(vmCapabilities, backend, context) {
+  const supported = vmCapabilities && Array.isArray(vmCapabilities.supportedBackends)
+    ? vmCapabilities.supportedBackends
+    : [];
+  if (!supported.includes(backend)) {
+    const architecture = vmCapabilities && vmCapabilities.architecture
+      ? String(vmCapabilities.architecture)
+      : "unknown";
+    throw new Error(
+      `The compiled VM image architecture '${architecture}' does not declare support for the ${backend} backend required by ${context}.`
+    );
+  }
+}
+
 function protectProject(entryFile, outputFile, options = {}) {
+  const policy = resolveBuildPolicy(options);
   const {
     projectRoot = null,
     preserve = null,
     compiler = null,
-    compileNative = true,
-    compileWasm = true,
-    profile = "native",
-    useVm = true,
+    compileNative = policy.compileNative,
+    compileWasm = policy.compileWasm,
+    profile = policy.profile,
+    useVm = policy.useVm,
+    minify = policy.minify,
+    loaderObfuscation = "standard",
     selective = false,
     vmOnly = [],
     skipVm = [],
     targetContext = "cjs",
-    vmHardening = "standard",
+    vmHardening = policy.vmHardening,
     antiDebug = false,
     antiDebugPolicy = null,
     legacyKeySecret = null,
@@ -164,13 +329,19 @@ function protectProject(entryFile, outputFile, options = {}) {
     quiet = false,
   } = options;
 
-  const hardeningLevel = normalizeHardeningLevel(vmHardening);
-  const normalizedProfile = String(profile || "native").toLowerCase();
+  const loaderObfuscationLevel = normalizeLoaderObfuscation(loaderObfuscation);
+
+  const hardeningLevel = policy.vmHardening;
+  const normalizedProfile = policy.profile;
+  const preset = policy.preset;
   if (normalizedProfile !== "native" && normalizedProfile !== "portable") {
     throw new Error(`Invalid build profile '${profile}'. Expected 'native' or 'portable'.`);
   }
   const nativeOnly = normalizedProfile === "native" && useVm;
   const effectiveProfile = useVm ? normalizedProfile : "ast";
+  if (useVm && String(targetContext || "cjs").toLowerCase() !== "cjs") {
+    throw new Error("--target-context is no longer supported for VM builds because partial VM compilation has been removed.");
+  }
   const normalizedLockedMode = lockedMode === null || lockedMode === undefined
     ? null
     : String(lockedMode).toLowerCase();
@@ -191,17 +362,30 @@ function protectProject(entryFile, outputFile, options = {}) {
   if (lockedBuild && (precheckFile || precheckExpected !== null && precheckExpected !== undefined)) {
     throw new Error("Locked builds do not accept prechecks or launcher-side JavaScript.");
   }
-  if (lockedBuild && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
+  if (useVm && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
     const partialOptions = [
       selective ? "--selective" : null,
       vmOnly.length > 0 ? "--vm-only" : null,
       skipVm.length > 0 ? "--skip-vm" : null,
     ].filter(Boolean);
+    if (lockedBuild) {
+      throw new Error(
+        "Locked builds do not accept prechecks, selective VM compilation, --vm-only, or --skip-vm; " +
+        "these options can leave executable code outside the encrypted VM image (" +
+        partialOptions.join(", ") + "). Use a complete VM build."
+      );
+    }
     throw new Error(
-      "Locked builds do not accept prechecks, selective VM compilation, --vm-only, or --skip-vm; " +
-      "these options can leave executable code outside the encrypted VM image (" +
-      partialOptions.join(", ") + "). Use a complete VM build."
+      "VM builds always require complete whole-module VM compilation and do not accept " +
+      "--selective, --vm-only, or --skip-vm; these options can leave executable code outside the VM image (" +
+      partialOptions.join(", ") + "). Use --no-vm for the separate AST-only mode."
     );
+  }
+  if (!useVm && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
+    throw new Error("--selective, --vm-only, and --skip-vm apply only to partial VM compilation; use --no-vm alone for AST-only builds.");
+  }
+  if (!useVm && (legacyKeyProof || precheckFile || precheckExpected !== null && precheckExpected !== undefined)) {
+    throw new Error("--legacy-key-proof and prechecks require VM mode; they cannot be used with --no-vm.");
   }
   let effectiveLegacyKeySecret = legacyKeySecret;
   if (legacyKeyProof && (effectiveLegacyKeySecret === null || effectiveLegacyKeySecret === undefined)) {
@@ -291,6 +475,15 @@ function protectProject(entryFile, outputFile, options = {}) {
         preserve,
         mod
       );
+    } else if (!mod.isJson && !enableRename) {
+      // Block-scoped function declarations need distinct bindings for VM slot
+      // allocation even when ordinary identifier renaming is disabled.
+      mod.renamedSource = renameBlockScopedFunctionsOnly(
+        mod.loweredSource,
+        mod.filePath,
+        rng,
+        factory
+      );
     } else {
       mod.renamedSource = mod.loweredSource;
     }
@@ -306,7 +499,7 @@ function protectProject(entryFile, outputFile, options = {}) {
       vmOnly,
       skipVm,
       targetContext,
-      strictWholeModule: lockedBuild,
+      strictWholeModule: true,
     });
     processedModules = vmResult.modules;
     if (!quiet) {
@@ -336,13 +529,28 @@ function protectProject(entryFile, outputFile, options = {}) {
       selectiveWarnings: [],
     };
   }
-  if (lockedBuild) {
-    const eligibilityDiagnostics = getLockedVmEligibilityDiagnostics(processedModules, vmResult);
+  let supportedVmBackends = new Set();
+  if (useVm) {
+    const eligibilityDiagnostics = getVmEligibilityDiagnostics(processedModules, vmResult);
     if (eligibilityDiagnostics.length > 0) {
       throw new Error(
-        "Locked build VM eligibility failed before native compilation or artifact emission:\n" +
+        (lockedBuild ? "Locked build" : "VM build") +
+        " VM eligibility failed before native compilation or artifact emission:\n" +
         eligibilityDiagnostics.map((item) => " - " + item).join("\n")
       );
+    }
+    if (lockedBuild) {
+      assertCompleteVmPackageInputs(processedModules, vmResult, lowered.entryId);
+    }
+    vmResult.vmCapabilities = validateVmCapabilities(vmResult.vmCapabilities);
+    supportedVmBackends = new Set(vmResult.vmCapabilities.supportedBackends);
+    if (nativeOnly) assertVmBackendCapability(vmResult.vmCapabilities, "native", `the ${preset} native profile`);
+    else assertVmBackendCapability(vmResult.vmCapabilities, "javascript", "the portable profile fallback");
+    if (!nativeOnly && compileNative && !supportedVmBackends.has("native") && !quiet) {
+      console.error("[!] Notice: this VM image does not declare native-backend compatibility; omitting the native tier.");
+    }
+    if (!nativeOnly && compileWasm && !supportedVmBackends.has("wasm") && !quiet) {
+      console.error("[!] Notice: this VM image does not declare WebAssembly-backend compatibility; omitting the WASM tier.");
     }
   }
   if (resolvedAntiDebugPolicy !== "off" && vmResult.numFunctions === 0) {
@@ -381,17 +589,19 @@ function protectProject(entryFile, outputFile, options = {}) {
   // Pre-build bundle metadata and a local runtime-consistency token
   const hasKeyCheck = effectiveLegacyKeySecret !== null && effectiveLegacyKeySecret !== undefined;
   const effectiveKeyEnv = hasKeyCheck ? (legacyKeyEnv || "JSCLOAK_LEGACY_KEY") : null;
-  const expectedTarget = compileNative && vmResult.numFunctions > 0
+  const expectedTarget = compileNative && vmResult.numFunctions > 0 && supportedVmBackends.has("native")
     ? [process.platform, process.arch]
     : null;
   const bundleMeta = createBundleMeta({
     entryId: lowered.entryId,
     modules: processedModules,
     profile: effectiveProfile,
+    preset: useVm ? preset : "ast-only",
     nativeOnly,
     target: expectedTarget,
     keyEnv: effectiveKeyEnv,
     hasPrecheck: Boolean(precheckLowered),
+    vmCapabilities: useVm ? vmResult.vmCapabilities : null,
     rng,
   });
   const proofBundle = buildExternalProof({
@@ -402,7 +612,7 @@ function protectProject(entryFile, outputFile, options = {}) {
 
   // Pass 4: Compile native .node N-API VM
   let nativeResult = null;
-  if (compileNative && vmResult.numFunctions > 0) {
+  if (compileNative && vmResult.numFunctions > 0 && supportedVmBackends.has("native")) {
     try {
       nativeResult = compileNativeNodeAddon(vmResult.vmImage, vmResult.opcodes, rng, {
         compiler,
@@ -434,7 +644,7 @@ function protectProject(entryFile, outputFile, options = {}) {
 
   // Pass 5: Compile the portable .wasm VM middle tier when the selected profile includes it.
   let wasmResult = null;
-  if (!nativeOnly && compileWasm && vmResult.numFunctions > 0) {
+  if (!nativeOnly && compileWasm && vmResult.numFunctions > 0 && supportedVmBackends.has("wasm")) {
     try {
       wasmResult = compileWasmModule(vmResult.vmImage, vmResult.opcodes, rng, {
         vmHardening: hardeningLevel,
@@ -520,6 +730,7 @@ function protectProject(entryFile, outputFile, options = {}) {
           nativeBytes: nativeResult ? nativeResult.nodeBytes : null,
           wasmBytes: wasmResult ? wasmResult.wasmBytes : null,
           vmImage: vmResult.vmImage,
+          vmCapabilities: vmResult.vmCapabilities,
         });
       } else {
         payload = serializeLockedPayload({
@@ -527,6 +738,7 @@ function protectProject(entryFile, outputFile, options = {}) {
           modules: processedModules,
           target: { platform: nativeResult.platform, arch: nativeResult.arch },
           nativeBytes: nativeResult.nodeBytes,
+          vmCapabilities: vmResult.vmCapabilities,
         });
       }
 
@@ -573,6 +785,7 @@ function protectProject(entryFile, outputFile, options = {}) {
           cryptoWasmProviderBytes: providerBytes,
           credentialProviderBytes,
           vmOpcodes: vmResult.opcodes,
+          vmImage: vmResult.vmImage,
           wasmImportMap: wasmResult ? wasmResult.importMap : null,
           hasWasmVm: Boolean(wasmResult && wasmResult.wasmBytes),
         });
@@ -628,6 +841,19 @@ function protectProject(entryFile, outputFile, options = {}) {
     });
   }
 
+  // Obfuscate the complete generated JavaScript launcher once, regardless of
+  // standard/locked or native/portable packaging. Binary payloads are untouched.
+  stub = obfuscateLoaderArtifact(stub, {
+    level: loaderObfuscationLevel,
+    rng,
+    factory,
+    filename: outputFile,
+  });
+
+  // Finalize the launcher after loader obfuscation. --no-minify controls only
+  // formatting and finalizer mangling; the selected loader transforms still run.
+  stub = finalizeJavaScriptArtifact(stub, { minify });
+
   const outPath = path.resolve(outputFile);
   try {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -661,51 +887,110 @@ function protectProject(entryFile, outputFile, options = {}) {
 }
 
 function printHelp() {
-  console.log(`JSCloak v${VERSION} — Native-first AST + Custom Bytecode VM (Node-API), with an explicit portable profile
+  console.log(`JSCloak v${VERSION} — JavaScript and TypeScript code obfuscator and packager
 
 Usage:
   node jscloak.js <entry.js|entry.ts> [options]
+  node jscloak.js sign <artifact.js> --key <private-key.pem> [--signature <file>]
+  node jscloak.js verify <artifact.js> --key <trusted-public-key.pem> [--key <trusted-public-key.pem> ...] [--signature <file>]
 
 Options:
-  -o, --output <file>         Output protected .js file path
-  -r, --root <dir>            Project root for resolving local relative imports
-  -p, --preserve <names>      Comma-separated symbol names to keep unrenamed
-  --compiler <cc>             C compiler to use (gcc, clang, cc)
-  --vm-hardening <lvl>        C/WASM VM dispatcher hardening: off, standard (default), intense
-  --profile <name>            Build profile: native (default) or portable
-  --anti-debug                Compatibility alias for --anti-debug-policy enforce (native profile only)
-  --anti-debug-policy <mode>  Anti-debug policy: off (default), observe, or enforce
-  --key                       Encrypt the VM payload; generate a 32-byte recovery key
-  --key-env <var>             Runtime env var for --key (default: JSCLOAK_KEY)
-  --password                  Encrypt with Argon2id; build input via JSCLOAK_BUILD_PASSWORD
-  --recipients <file.json>    Encrypt for 1–16 X25519 public keys (base64url JSON array)
-  --legacy-key-proof          Legacy non-encryption proof for standard artifacts only
-  --legacy-key-env <var>      Runtime env var for legacy proof (default: JSCLOAK_LEGACY_KEY)
-  --legacy-key-build-env <var> Build env var for legacy proof (default: JSCLOAK_BUILD_LEGACY_KEY)
-  --precheck <file.js>        Pre-init JS check whose result is checked during local VM initialization
-  --precheck-expected <val>   Expected return value for --precheck / @cloak-precheck
-  --no-compile                Skip native .node compilation (portable profile only)
-  --no-wasm                   Skip WebAssembly (.wasm) middle-tier compilation
-  --no-vm                     Disable custom bytecode VM (AST obfuscation only)
-  --selective                 Only virtualize functions marked @cloak-vm / --vm-only
-  --vm-only <names>           Comma-separated top-level functions to force into VM
-  --skip-vm <names>           Comma-separated top-level functions to keep in AST JS
-  --target-context <ctx>      Partial VM binding context: cjs (default), esm, browser, stripped
-  --no-rename                 Disable identifier renaming
-  --no-const-enc              Disable AST constant encryption
-  --no-flatten                Disable AST control-flow flattening
-  --debug-telemetry           Enable gated JSCLOAK_DEBUG=1 hook diagnostics
-  --force-recloak             Allow re-obfuscating an already-JSCloaked file
-  --seed <int>                Deterministic PRNG seed
-  -q, --quiet                 Suppress status output
-  -v, --version               Print version and exit
-  -h, --help                  Show this help and exit
+  -o, --output <file>           Output file path
+  -r, --root <dir>              Project root directory for relative imports
+  -p, --preserve <names>        Comma-separated identifier names to preserve
+  --compiler <cc>               C compiler to use (gcc, clang, cc)
+  --preset <name>               Protection preset: standard (default) or maximum
+  --profile <name>              Runtime profile: native (default) or portable
+  --vm-hardening <lvl>          VM hardening level: off, standard (default), or intense
+  --anti-debug                  Enable anti-debug checks (native profile only)
+  --anti-debug-policy <mode>    Anti-debug policy: off (default), observe, or enforce
+  --key                         Encrypt output with a generated recovery key
+  --key-env <var>               Env var for --key (default: JSCLOAK_KEY)
+  --password                    Encrypt output with a password (JSCLOAK_BUILD_PASSWORD)
+  --recipients <file.json>      Encrypt output for recipient public keys (JSON array)
+  --legacy-key-proof            Legacy runtime key check (non-encrypting)
+  --legacy-key-env <var>        Env var for legacy check (default: JSCLOAK_LEGACY_KEY)
+  --legacy-key-build-env <var>  Build env var for legacy check (default: JSCLOAK_BUILD_LEGACY_KEY)
+  --precheck <file.js>          Pre-execution check script
+  --precheck-expected <val>     Expected return value for --precheck
+  --no-compile                  Skip native addon build (portable profile only)
+  --no-wasm                     Skip WebAssembly runtime fallback
+  --no-vm                       Disable VM compilation and transform source only
+  --no-minify                   Keep unminified launcher formatting
+  --loader-obfuscation <level>  Launcher obfuscation: off, standard (default), or aggressive
+  --selective / --vm-only / --skip-vm
+                                Removed: partial VM flags are no longer supported
+  --no-rename                   Skip identifier renaming
+  --no-const-enc                Skip source constant encoding
+  --no-flatten                  Skip control-flow flattening
+  --debug-telemetry             Enable debug diagnostics when JSCLOAK_DEBUG=1
+  --force-recloak               Allow re-processing an already-protected file
+  --seed <int>                  Deterministic PRNG seed
+  -q, --quiet                   Suppress status output
+  -v, --version                 Print version and exit
+  -h, --help                    Show this help and exit
 
-Runtime Environment Toggles (Portable profile only):
-  JSCLOAK_FORCE_WASM=1        Skip .node and run via .wasm middle tier
-  JSCLOAK_FALLBACK=1          Skip .node & .wasm and run pure-JS fallback
-  JSCLOAK_SUPPRESS_FALLBACK_WARNING=1  Suppress the runtime fallback notice
+Runtime Environment Toggles (portable profile):
+  JSCLOAK_FORCE_WASM=1                 Use WebAssembly runtime instead of native
+  JSCLOAK_FALLBACK=1                   Use JavaScript runtime instead of native/WASM
+  JSCLOAK_SUPPRESS_FALLBACK_WARNING=1  Suppress fallback runtime warning
 `);
+}
+
+function parseSignatureCommand(argv, command) {
+  const options = { artifactPath: null, keyPaths: [], signaturePath: null };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error("Missing value for " + arg);
+      return argv[++i];
+    };
+    if (arg === "--key") options.keyPaths.push(next());
+    else if (arg === "--signature") options.signaturePath = next();
+    else if (arg.startsWith("-")) throw new Error("Unknown " + command + " option: " + arg);
+    else if (!options.artifactPath) options.artifactPath = arg;
+    else throw new Error("Unexpected " + command + " argument: " + arg);
+  }
+  if (!options.artifactPath) throw new Error(command + " requires an artifact path.");
+  if (command === "sign" && options.keyPaths.length !== 1) {
+    throw new Error("sign requires exactly one --key <private-key.pem>.");
+  }
+  if (command === "verify" && options.keyPaths.length < 1) {
+    throw new Error("verify requires at least one trusted --key <public-key.pem>.");
+  }
+  if (command === "sign" && options.keyPaths.length > 1) {
+    throw new Error("sign accepts exactly one private key.");
+  }
+  return options;
+}
+
+function runSignatureCommand(command, argv) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    if (command === "sign") {
+      console.log("Usage: jscloak sign <artifact.js> --key <private-key.pem> [--signature <file>]");
+      console.log("Optional encrypted-key passphrase: JSCLOAK_SIGNING_KEY_PASSPHRASE");
+    } else {
+      console.log("Usage: jscloak verify <artifact.js> --key <trusted-public-key.pem> [--key <trusted-public-key.pem> ...] [--signature <file>]");
+    }
+    return 0;
+  }
+  const options = parseSignatureCommand(argv, command);
+  if (command === "sign") {
+    const output = signArtifact({
+      artifactPath: options.artifactPath,
+      privateKeyPath: options.keyPaths[0],
+      signaturePath: options.signaturePath,
+    });
+    console.log("[+] Wrote detached artifact signature: " + output);
+    return 0;
+  }
+  const result = verifyArtifact({
+    artifactPath: options.artifactPath,
+    publicKeyPaths: options.keyPaths,
+    signaturePath: options.signaturePath,
+  });
+  console.log("[+] Artifact signature verified (" + result.keyId + ").");
+  return 0;
 }
 
 function parseArgs(argv) {
@@ -717,13 +1002,16 @@ function parseArgs(argv) {
     compiler: null,
     compileNative: true,
     compileWasm: true,
+    preset: "standard",
     profile: "native",
+    profileSpecified: false,
     useVm: true,
     selective: false,
     vmOnly: [],
     skipVm: [],
     targetContext: "cjs",
     vmHardening: "standard",
+    vmHardeningSpecified: false,
     antiDebug: false,
     antiDebugPolicy: null,
     antiDebugPolicySpecified: false,
@@ -742,6 +1030,8 @@ function parseArgs(argv) {
     enableRename: true,
     enableConstEnc: true,
     enableFlatten: true,
+    minify: true,
+    loaderObfuscation: "standard",
     debugTelemetry: false,
     forceRecloak: false,
     seed: null,
@@ -763,8 +1053,15 @@ function parseArgs(argv) {
     else if (a === "-p" || a === "--preserve") {
       opts.preserve = new Set(nextVal().split(",").map((s) => s.trim()).filter(Boolean));
     } else if (a === "--compiler") opts.compiler = nextVal();
-    else if (a === "--vm-hardening") opts.vmHardening = normalizeHardeningLevel(nextVal());
-    else if (a === "--profile") opts.profile = nextVal();
+    else if (a === "--preset") opts.preset = normalizePreset(nextVal());
+    else if (a === "--vm-hardening") {
+      opts.vmHardening = normalizeHardeningLevel(nextVal());
+      opts.vmHardeningSpecified = true;
+    }
+    else if (a === "--profile") {
+      opts.profile = nextVal();
+      opts.profileSpecified = true;
+    }
     else if (a === "--anti-debug") opts.antiDebug = true;
     else if (a === "--anti-debug-policy") {
       opts.antiDebugPolicy = nextVal();
@@ -786,13 +1083,16 @@ function parseArgs(argv) {
     else if (a === "--no-compile") opts.compileNative = false;
     else if (a === "--no-wasm") opts.compileWasm = false;
     else if (a === "--no-vm") opts.useVm = false;
+    else if (a === "--no-minify") opts.minify = false;
+    else if (a === "--loader-obfuscation") opts.loaderObfuscation = nextVal();
     else if (a === "--selective") opts.selective = true;
     else if (a === "--vm-only") {
       opts.vmOnly = nextVal().split(",").map((s) => s.trim()).filter(Boolean);
     } else if (a === "--skip-vm") {
       opts.skipVm = nextVal().split(",").map((s) => s.trim()).filter(Boolean);
     } else if (a === "--target-context") {
-      opts.targetContext = nextVal();
+      nextVal();
+      throw new Error("--target-context is no longer supported because partial VM compilation has been removed.");
     } else if (a === "--no-rename") opts.enableRename = false;
     else if (a === "--no-const-enc") opts.enableConstEnc = false;
     else if (a === "--no-flatten") opts.enableFlatten = false;
@@ -804,6 +1104,7 @@ function parseArgs(argv) {
     else if (!opts.entry) opts.entry = a;
     else throw new Error(`Unexpected positional argument: ${a}`);
   }
+  resolveBuildPolicy(opts);
   if (opts.antiDebug && opts.antiDebugPolicySpecified) {
     throw new Error("Use either --anti-debug or --anti-debug-policy, not both.");
   }
@@ -864,10 +1165,20 @@ async function interactivePrompt() {
     const output = (await ask(`Output file [${defOut}]: `)).trim() || defOut;
     const rootRaw = (await ask("Project root folder [auto]: ")).trim();
     const presRaw = (await ask("Extra names to preserve, comma-separated [none]: ")).trim();
-    const profileRaw = (await ask("Build profile [native/portable] [native]: ")).trim().toLowerCase();
-    const profile = profileRaw || "native";
-    if (profile !== "native" && profile !== "portable") {
-      throw new Error("Build profile must be 'native' or 'portable'");
+    const presetRaw = (await ask("Protection preset [standard/maximum] [standard]: ")).trim().toLowerCase();
+    const preset = normalizePreset(presetRaw || "standard");
+    let profile = "native";
+    let compileNative = true;
+    let compileWasm = true;
+    let vmHardening = "standard";
+    if (preset === "standard") {
+      const profileRaw = (await ask("Build profile [native/portable] [native]: ")).trim().toLowerCase();
+      profile = profileRaw || "native";
+      if (profile !== "native" && profile !== "portable") {
+        throw new Error("Build profile must be 'native' or 'portable'");
+      }
+    } else {
+      vmHardening = "intense";
     }
     const antiDebugPolicy = normalizeAntiDebugPolicy(
       (await ask("Anti-debug policy [off/observe/enforce] [off]: ")).trim().toLowerCase() || "off"
@@ -875,9 +1186,7 @@ async function interactivePrompt() {
     if (antiDebugPolicy === "enforce" && profile !== "native") {
       throw new Error("Anti-debug policy 'enforce' requires the native profile");
     }
-    let compileNative = true;
-    let compileWasm = true;
-    if (profile === "portable") {
+    if (preset === "standard" && profile === "portable") {
       const natAns = (await ask("Compile native .node VM tier? [Y/n]: ")).trim().toLowerCase();
       compileNative = natAns !== "n" && natAns !== "no";
       const wasmAns = (await ask("Include portable .wasm middle tier? [Y/n]: ")).trim().toLowerCase();
@@ -892,6 +1201,8 @@ async function interactivePrompt() {
       compileNative,
       compileWasm,
       profile,
+      preset,
+      vmHardening,
       antiDebugPolicy,
     };
   } finally {
@@ -901,6 +1212,10 @@ async function interactivePrompt() {
 
 async function main() {
   try {
+    const command = process.argv[2];
+    if (command === "sign" || command === "verify") {
+      return runSignatureCommand(command, process.argv.slice(3));
+    }
     let opts;
     if (process.argv.length <= 2) {
       opts = await interactivePrompt();
@@ -943,4 +1258,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { protectProject, VERSION };
+module.exports = { protectProject, resolveBuildPolicy, validateVmCapabilities, VERSION };

@@ -13,7 +13,8 @@ const MAX_AAD_BYTES = 1024 * 1024;
 const MAX_INFO_BYTES = 4096;
 const MAX_PASSWORD_BYTES = 1024;
 const MAX_ARENA_OPERATION_BYTES = 508 * 1024 * 1024;
-const ARGON2_MAX_MEMORY_KIB = 256 * 1024;
+const ARGON2_MAX_MEMORY_KIB = 64 * 1024;
+const ARGON2_MAX_WORK_KIB_PASSES = 256 * 1024;
 const ARGON2_MAX_PASSES = 10;
 const ARGON2_MAX_LANES = 16;
 
@@ -31,7 +32,8 @@ function validateArgon2Params(memoryKiB, passes, lanes) {
   lanes = requireUint32Parameter(lanes, "lanes");
   if (lanes < 1 || lanes > ARGON2_MAX_LANES ||
       passes < 1 || passes > ARGON2_MAX_PASSES ||
-      memoryKiB < 8 * lanes || memoryKiB > ARGON2_MAX_MEMORY_KIB) {
+      memoryKiB < 8 * lanes || memoryKiB > ARGON2_MAX_MEMORY_KIB ||
+      memoryKiB * passes > ARGON2_MAX_WORK_KIB_PASSES) {
     throw new RangeError("Argon2id parameters are outside the accepted provider limits.");
   }
   return { memoryKiB, passes, lanes };

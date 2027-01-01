@@ -85,14 +85,21 @@ test("Phase 3: parser rejects unknown versions, suites, flags, lengths, and comp
 });
 
 test("Phase 3: parser rejects hostile KDF parameters and non-canonical recipients", () => {
-  const passwordEnvelope = Buffer.alloc(88);
-  passwordEnvelope.writeUInt32LE(300 * 1024, 16); // memoryKiB over policy
-  passwordEnvelope.writeUInt32LE(3, 20);
-  passwordEnvelope.writeUInt32LE(4, 24);
-  assert.throws(
-    () => envelope.validateKeyEnvelope(envelope.KEY_MODE_PASSWORD, passwordEnvelope),
-    envelope.EnvelopeFormatError
-  );
+  for (const [memoryKiB, passes, lanes] of [
+    [300 * 1024, 3, 4], [64 * 1024 + 1, 1, 4], [64 * 1024, 5, 4],
+  ]) {
+    const passwordEnvelope = Buffer.alloc(88);
+    passwordEnvelope.writeUInt32LE(memoryKiB, 16);
+    passwordEnvelope.writeUInt32LE(passes, 20);
+    passwordEnvelope.writeUInt32LE(lanes, 24);
+    assert.throws(
+      () => envelope.validateKeyEnvelope(envelope.KEY_MODE_PASSWORD, passwordEnvelope),
+      envelope.EnvelopeFormatError
+    );
+  }
+  assert.deepEqual(envelope.validateArgon2Params({ memoryKiB: 64 * 1024, passes: 4, lanes: 4 }), {
+    memoryKiB: 64 * 1024, passes: 4, lanes: 4,
+  });
 
   const recipientEnvelope = Buffer.alloc(4 + 2 * envelope.RECIPIENT_ENTRY_BYTES);
   recipientEnvelope[0] = 2;

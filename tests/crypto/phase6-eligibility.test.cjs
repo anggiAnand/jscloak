@@ -8,10 +8,13 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const { protectProject } = require("../../jscloak");
+const { createRng } = require("../../src/ast_obf");
+const { compileBundleToVM } = require("../../src/vm_compiler");
 const { loadNativeProvider } = require("../../src/crypto/native_provider");
 const { openPayload } = require("../../src/crypto/crypto");
 const { parseEnvelope } = require("../../src/crypto/envelope");
 const { parseLockedPayload } = require("../../src/crypto/locked_payload");
+const { assertCompleteVmPackageInputs } = require("../../src/packager");
 const { OUTPUT: PROVIDER_PATH, buildCryptoProvider } = require("../../scripts/build-crypto-provider");
 
 if (!fs.existsSync(PROVIDER_PATH)) buildCryptoProvider();
@@ -33,7 +36,7 @@ function runArtifact(file, key) {
 }
 
 function extractEnvelope(source) {
-  const match = source.match(/var _sealed = Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\);/);
+    const match = source.match(/\bvar\s+_sealed\s*=\s*Buffer\.from\("([A-Za-z0-9+/=]+)"\s*,\s*"base64"\s*\);/);
   assert.ok(match, "locked loader must embed its authenticated envelope");
   return Buffer.from(match[1], "base64");
 }
@@ -47,6 +50,120 @@ function lockedOptions(recoveryKey, extra = {}) {
     ...extra,
   };
 }
+
+test("[PHASE-1] portable VM builds virtualize all modules without AST-source packaging", () => {
+  const dir = tempDir();
+  try {
+    const entry = path.join(dir, "portable.js");
+    const output = path.join(dir, "portable_protected.js");
+    fs.writeFileSync(entry, [
+      "function phaseOneAnswer(value) { return value + 1; }",
+      'console.log("PHASE1_PORTABLE:" + phaseOneAnswer(41));',
+      "",
+    ].join("\n"));
+
+    protectProject(entry, output, {
+      projectRoot: dir,
+      profile: "portable",
+      compileNative: false,
+      compileWasm: false,
+      quiet: true,
+    });
+
+    const artifact = fs.readFileSync(output, "utf8");
+    assert.equal(artifact.includes("astSources"), false);
+    assert.equal(artifact.includes("new Function("), false);
+    assert.equal(artifact.includes("PHASE1_PORTABLE"), false);
+
+    const run = spawnSync(process.execPath, [output], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 30000,
+      env: { ...process.env, JSCLOAK_SUPPRESS_FALLBACK_WARNING: "1" },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), "PHASE1_PORTABLE:42");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[PHASE-1] VM eligibility rejects @cloak-ast before artifact emission", () => {
+  const dir = tempDir();
+  try {
+    const entry = path.join(dir, "ast-tagged.js");
+    const output = path.join(dir, "ast-tagged_protected.js");
+    fs.writeFileSync(entry, [
+      "/* @cloak-ast */",
+      "function hostOnly() { return 42; }",
+      "console.log(hostOnly());",
+      "",
+    ].join("\n"));
+
+    assert.throws(
+      () => protectProject(entry, output, {
+        projectRoot: dir,
+        profile: "portable",
+        compileNative: false,
+        compileWasm: false,
+        quiet: true,
+      }),
+      (error) => {
+        assert.match(error.message, /VM build VM eligibility failed/);
+        assert.match(error.message, /@cloak-ast/);
+        return true;
+      }
+    );
+    assert.equal(fs.existsSync(output), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[PHASE-1] packager independently rejects partial and malformed VM compiler results", () => {
+  const partialModules = [{
+    id: 0,
+    relPath: "partial.js",
+    vmEntryFnId: null,
+    patchedSource: "module.exports = 42;",
+  }];
+  const partialResult = {
+    vmImage: Buffer.alloc(8),
+    numFunctions: 1,
+    vmModules: [],
+  };
+  assert.throws(
+    () => assertCompleteVmPackageInputs(partialModules, partialResult, 0),
+    (error) => {
+      assert.match(error.message, /VM package invariant failed/);
+      assert.match(error.message, /partial\.js/);
+      assert.match(error.message, /residual executable JavaScript/);
+      return true;
+    }
+  );
+
+  const compiled = compileBundleToVM([{
+    id: 0,
+    relPath: "valid.js",
+    filePath: "valid.js",
+    isJson: false,
+    hasAsyncGenerator: false,
+    astTagged: new Set(),
+    vmTagged: new Set(),
+    renamedSource: "module.exports = 42;",
+  }], { rng: createRng(0x51a7e0n), strictWholeModule: true });
+  assertCompleteVmPackageInputs(compiled.modules, compiled, 0);
+
+  const malformed = {
+    ...compiled,
+    vmImage: Buffer.from(compiled.vmImage),
+  };
+  malformed.vmImage.writeUInt32LE(0xffffffff, 0);
+  assert.throws(
+    () => assertCompleteVmPackageInputs(compiled.modules, malformed, 0),
+    /serialized VM image failed structural and bytecode validation/
+  );
+});
 
 test("[PHASE-6] complete VM eligibility includes imported JavaScript and JSON modules", () => {
   const dir = tempDir();
@@ -91,6 +208,14 @@ test("[PHASE-6] complete VM eligibility includes imported JavaScript and JSON mo
     const payload = parseLockedPayload(opened.plaintext);
     assert.equal(payload.modules.length, 3, "entry, imported JS, and JSON module must all be represented");
     assert.deepEqual(payload.modules.map((record) => record.id).sort((a, b) => a - b), [0, 1, 2]);
+    assert.equal(payload.vmCapabilities.architecture, "stack");
+    assert.equal(payload.vmCapabilities.imageFormat, "jsc-vm");
+    assert.ok([1, 2].includes(payload.vmCapabilities.imageFormatVersion));
+    assert.equal(
+      payload.vmCapabilities.instructionSchema,
+      payload.vmCapabilities.imageFormatVersion === 1 ? "jsc-opcode-schema-v1" : "jsc-opcode-schema-v2"
+    );
+    assert.deepEqual(payload.vmCapabilities.supportedBackends, ["native", "wasm", "javascript"]);
     for (const record of payload.modules) {
       assert.ok(Number.isInteger(record.vmEntryFnId) && record.vmEntryFnId >= 0);
     }

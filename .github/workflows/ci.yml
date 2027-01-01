@@ -43,8 +43,31 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
-      - name: Install TypeScript peer dependency for integration fixtures
-        run: npm install --no-save --no-package-lock typescript@5.9.3
+      - name: Install TypeScript and runtime dependencies (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          deps_root="$RUNNER_TEMP/jscloak-ci-deps"
+          npm install --prefix "$deps_root" --no-save --no-package-lock typescript@5.9.3 terser@5.51.4
+          echo "NODE_PATH=$deps_root/node_modules" >> "$GITHUB_ENV"
+          NODE_PATH="$deps_root/node_modules" node - <<'NODE'
+          const ts = require('./src/ts_loader').getTypeScript();
+          require('terser');
+          console.log(JSON.stringify({ typescript: ts.version, terser: require('terser/package.json').version }));
+          NODE
+
+      - name: Install TypeScript and runtime dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $depsRoot = Join-Path $env:RUNNER_TEMP "jscloak-ci-deps"
+          npm install --prefix $depsRoot --no-save --no-package-lock typescript@5.9.3 terser@5.51.4
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install CI JavaScript dependencies" }
+          $nodePath = Join-Path $depsRoot "node_modules"
+          "NODE_PATH=$nodePath" >> $env:GITHUB_ENV
+          $env:NODE_PATH = $nodePath
+          node -e 'const ts = require("./src/ts_loader").getTypeScript(); require("terser"); console.log(JSON.stringify({ typescript: ts.version, terser: require("terser/package.json").version }));'
+          if ($LASTEXITCODE -ne 0) { throw "CI JavaScript dependency resolution failed" }
 
       - name: Install Linux toolchain
         if: runner.os == 'Linux'
@@ -144,7 +167,7 @@ jobs:
           npm test
 
   test-macos:
-    if: (github.event_name == 'workflow_dispatch' && inputs.include_macos) || (github.event_name == 'push' && github.ref == 'refs/heads/experimental/crypto-loader')
+    if: (github.event_name == 'workflow_dispatch' && inputs.include_macos) || (github.event_name == 'push' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/experimental/crypto-loader'))
     name: macos-26 / Node ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -162,8 +185,16 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
-      - name: Install TypeScript peer dependency for integration fixtures
-        run: npm install --no-save --no-package-lock typescript@5.9.3
+      - name: Install TypeScript and runtime dependencies (macOS)
+        run: |
+          deps_root="$RUNNER_TEMP/jscloak-ci-deps"
+          npm install --prefix "$deps_root" --no-save --no-package-lock typescript@5.9.3 terser@5.51.4
+          echo "NODE_PATH=$deps_root/node_modules" >> "$GITHUB_ENV"
+          NODE_PATH="$deps_root/node_modules" node - <<'NODE'
+          const ts = require('./src/ts_loader').getTypeScript();
+          require('terser');
+          console.log(JSON.stringify({ typescript: ts.version, terser: require('terser/package.json').version }));
+          NODE
 
       - name: Install the matching LLVM 20 WebAssembly linker
         run: brew install lld@20

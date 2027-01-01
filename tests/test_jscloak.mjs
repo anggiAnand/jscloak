@@ -8,8 +8,10 @@ import "./vm-conformance/todo.test.cjs";
 import "./vm-conformance/phase1.test.cjs";
 import "./vm-conformance/phase2.test.cjs";
 import "./vm-conformance/phase3.test.cjs";
+import "./vm-conformance/vm-diversification.test.cjs";
 import "./vm-conformance/phase4.test.cjs";
 import "./vm-conformance/phase5.test.cjs";
+import "./vm-conformance/phase5-presets.test.cjs";
 import "./vm-conformance/phase6.test.cjs";
 import "./vm-conformance/phase7.test.cjs";
 import "./vm-conformance/phase8.test.cjs";
@@ -21,7 +23,9 @@ import "./crypto/phase7-hardening.test.cjs";
 import "./crypto/phase8-intermediate.test.cjs";
 import "./crypto/phase8-credential-ux.test.cjs";
 import "./crypto/phase9-security.test.cjs";
+import "./crypto/phase10-signature.test.cjs";
 import "./crypto/m1-zeroization.test.cjs";
+import "./loader-obfuscator.test.cjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -368,30 +372,39 @@ runCheck("NAT").then((r) => console.log(r));
       fs.rmSync(tdir, { recursive: true, force: true });
     }
 
-    // async function* rejected under the native profile, allowed in Hybrid mode
+    // Unsupported async generators are rejected by every VM profile. The
+    // explicit AST-only mode remains the compatibility path for this syntax.
     const agSrc = path.join(dir, "agen.js");
     fs.writeFileSync(
       agSrc,
       `async function* agen() { yield 11; yield 22; }
-(async () => { let s = 0; for await (const x of agen()) s += x; console.log(s); })();\n`,
+(async () => { let s = 0; for await (const x of agen()) s += x; console.log(s); })();
+`,
       "utf8"
     );
-    const agNative = runNode([CLI, agSrc, "-o", path.join(dir, "ag_n.js"), "--profile", "native"]);
-    assert.notEqual(agNative.status, 0);
-    assert.ok(agNative.stderr.includes("async generator"));
+    for (const [label, profileArgs] of [
+      ["native", ["--profile", "native"]],
+      ["portable", ["--profile", "portable", "--no-compile", "--no-wasm"]],
+    ]) {
+      const agOut = path.join(dir, "ag_" + label + ".js");
+      const build = runNode([CLI, agSrc, "-o", agOut, ...profileArgs, "-q"]);
+      assert.notEqual(build.status, 0, label + " VM build must reject async generators");
+      assert.ok(build.stderr.includes("async generator"), build.stderr);
+      assert.equal(fs.existsSync(agOut), false);
+    }
 
-    const agHybridOut = path.join(dir, "ag_h.js");
-    const agHybrid = runNode([CLI, agSrc, "-o", agHybridOut, "-q"]);
-    assert.equal(agHybrid.status, 0, agHybrid.stderr);
-    const agRun = runNode([agHybridOut]);
-    assert.equal(agRun.status, 0, agRun.stderr);
-    assert.equal(agRun.stdout.trim(), "33");
+    const agAstOut = path.join(dir, "ag_ast.js");
+    const agAst = runNode([CLI, agSrc, "-o", agAstOut, "--no-vm", "--no-compile", "--no-wasm", "-q"]);
+    assert.equal(agAst.status, 0, agAst.stderr);
+    const agAstRun = runNode([agAstOut]);
+    assert.equal(agAstRun.status, 0, agAstRun.stderr);
+    assert.equal(agAstRun.stdout.trim(), "33");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("selective protection (@cloak-vm / @cloak-ast) and --no-vm pure AST mode", () => {
+test("VM builds enforce whole-module virtualization and --no-vm remains AST-only", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "sel.js");
@@ -403,28 +416,50 @@ function secretAlgo(x) {
   return x * 7 + 3;
 }
 function ioGlue(x) {
-  const s = Function.prototype.toString.call(secretAlgo);
-  return secretAlgo(x) + ":" + s.includes("__jsc_vm") + ":" + s.includes("x * 7");
+  return secretAlgo(x);
 }
 console.log(ioGlue(5));
 `,
       "utf8"
     );
 
-    const outSel = path.join(dir, "sel_out.js");
-    const bSel = runNode([CLI, src, "-o", outSel, "--selective", "-q"]);
-    assert.equal(bSel.status, 0, bSel.stderr);
-    const rSel = runNode([outSel]);
-    assert.equal(rSel.status, 0, rSel.stderr);
-    assert.equal(rSel.stdout.trim(), "38:true:false");
+    const outVm = path.join(dir, "vm_out.js");
+    const bVm = runNode([CLI, src, "-o", outVm, "-q"]);
+    assert.equal(bVm.status, 0, bVm.stderr);
+    const vmArtifact = fs.readFileSync(outVm, "utf8");
+    assert.doesNotMatch(vmArtifact, /astSources|new Function\s*\(/);
+    const rVm = runNode([outVm]);
+    assert.equal(rVm.status, 0, rVm.stderr);
+    assert.equal(rVm.stdout.trim(), "38");
 
-    // --no-vm runs pure AST obfuscation (ConstEncryptor + ControlFlowFlattener)
+    for (const selection of [
+      ["--selective"],
+      ["--vm-only", "secretAlgo"],
+      ["--skip-vm", "secretAlgo"],
+    ]) {
+      const rejectedOut = path.join(dir, "rejected_" + selection[0].slice(2) + ".js");
+      const rejected = runNode([CLI, src, "-o", rejectedOut, ...selection, "-q"]);
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /VM builds always require complete whole-module VM compilation/);
+      assert.equal(fs.existsSync(rejectedOut), false);
+    }
+
+    // --no-vm remains the separate AST-obfuscation mode.
     const outAst = path.join(dir, "ast_only.js");
     const bAst = runNode([CLI, src, "-o", outAst, "--no-vm", "--no-compile", "--no-wasm", "-q"]);
     assert.equal(bAst.status, 0, bAst.stderr);
     const rAst = runNode([outAst]);
     assert.equal(rAst.status, 0, rAst.stderr);
-    assert.equal(rAst.stdout.trim(), "38:false:false");
+    assert.equal(rAst.stdout.trim(), "38");
+
+    const proofWithNoVm = runNode([CLI, src, "-o", path.join(dir, "bad_proof_ast.js"), "--no-vm", "--legacy-key-proof", "-q"]);
+    assert.equal(proofWithNoVm.status, 1);
+    assert.match(proofWithNoVm.stderr, /--legacy-key-proof and prechecks require VM mode/);
+    const precheckPath = path.join(dir, "precheck.js");
+    fs.writeFileSync(precheckPath, "module.exports = true;\n", "utf8");
+    const precheckWithNoVm = runNode([CLI, src, "-o", path.join(dir, "bad_precheck_ast.js"), "--no-vm", "--precheck", precheckPath, "-q"]);
+    assert.equal(precheckWithNoVm.status, 1);
+    assert.match(precheckWithNoVm.stderr, /--legacy-key-proof and prechecks require VM mode/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -552,12 +587,13 @@ test("--compiler clang and interactive prompt mode", () => {
   }
 });
 
-test("regression tests for bugs 1-10 across .node, .wasm, JS fallback, and --no-vm", () => {
+test("regression tests for bugs 1-14 across .node, .wasm, JS fallback, and --no-vm", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "reg.js");
     const outVm = path.join(dir, "reg_vm.js");
     const outNoVm = path.join(dir, "reg_novm.js");
+    const outNoRename = path.join(dir, "reg_no_rename.js");
 
     const bigArr = Array.from({ length: 300 }, (_, i) => i).join(",");
     const deepTry =
@@ -681,6 +717,44 @@ function testBug10() {
   return [same, arguments.expTag];
 }
 
+function testBug11() {
+  var obj = { a: 1 };
+  var removed = delete (((obj.a)));
+  return [typeof (((neverDeclaredAuditName))), removed, Object.prototype.hasOwnProperty.call(obj, "a")];
+}
+
+function testBug12() {
+  var obj = { x: 2n };
+  obj.x **= 3n;
+  var arr = [3n];
+  var index = 0;
+  arr[index] **= 2n;
+  return [String(obj.x), String(arr[0])];
+}
+
+function testBug13() {
+  function returnThroughFinally() {
+    try { try { return "x"; } finally { throw new Error("INNER_FIN"); } }
+    catch (e) { return "CAUGHT:" + e.message; }
+  }
+  function breakThroughFinally() {
+    for (var i = 0; i < 1; i++) {
+      try { try { break; } finally { throw new Error("LOOP_FIN2"); } }
+      catch (e) { return "CAUGHT:" + e.message; }
+    }
+    return "MISSED";
+  }
+  return [returnThroughFinally(), breakThroughFinally()];
+}
+
+function testBug14() {
+  var o = { x: 2n };
+  (o.x) **= 3n;
+  var x = 2n;
+  (x) **= 3n;
+  return [String(o.x), String(x)];
+}
+
 console.log(JSON.stringify({
   b1: testBug1(),
   b2: testBug2(),
@@ -692,6 +766,10 @@ console.log(JSON.stringify({
   b8: [testBug8(false), testBug8(true)],
   b9: testBug9(10, 20),
   b10: testBug10(7),
+  b11: testBug11(),
+  b12: testBug12(),
+  b13: testBug13(),
+  b14: testBug14(),
 }));
 `,
       "utf8"
@@ -702,6 +780,8 @@ console.log(JSON.stringify({
 
     const bNoVm = runNode([CLI, src, "-o", outNoVm, "--no-vm", "-q"]);
     assert.equal(bNoVm.status, 0, bNoVm.stderr + bNoVm.stdout);
+    const bNoRename = runNode([CLI, src, "-o", outNoRename, "--no-rename", "-q"]);
+    assert.equal(bNoRename.status, 0, bNoRename.stderr + bNoRename.stdout);
 
     const expected = JSON.parse(runNode([src]).stdout);
     assert.deepEqual(expected.b1, [true, true, true, true]);
@@ -720,12 +800,17 @@ console.log(JSON.stringify({
     assert.deepEqual(expected.b8, ["outer:outer", "outer:inner:outer"]);
     assert.equal(expected.b9, 32);
     assert.deepEqual(expected.b10, [true, "EXPANDO_OK_7"]);
+    assert.deepEqual(expected.b11, ["undefined", true, false]);
+    assert.deepEqual(expected.b12, ["8", "9"]);
+    assert.deepEqual(expected.b13, ["CAUGHT:INNER_FIN", "CAUGHT:LOOP_FIN2"]);
+    assert.deepEqual(expected.b14, ["8", "8"]);
 
     for (const [label, args, env] of [
       [".node", [outVm], process.env],
       [".wasm", [outVm], { ...process.env, JSCLOAK_FORCE_WASM: "1" }],
       ["JS fallback", [outVm], { ...process.env, JSCLOAK_FALLBACK: "1" }],
       ["--no-vm", [outNoVm], process.env],
+      ["--no-rename", [outNoRename], process.env],
     ]) {
       const r = runNode(args, { env });
       assert.equal(r.status, 0, `${label} failed: ${r.stderr}\n${r.stdout}`);
@@ -776,50 +861,23 @@ console.log(JSON.stringify({ key: cfg.key, v: obj.val, big: big.toString() }));
   }
 });
 
-test("--selective protects arrow VariableStatement functions and warns on non-isolated @cloak-vm", () => {
+test("legacy partial-VM CLI options are rejected before compilation", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "sel.js");
-    const out = path.join(dir, "sel_out.js");
-    fs.writeFileSync(
-      src,
-      `
-const arrowProtected = /* @cloak-vm */ (x) => {
-  return "ARROW_VM_OK_" + (x * 3);
-};
-/* @cloak-vm */
-function cantIsolate(s) {
-  return eval(s);
-}
-function normalAst(a) {
-  return a + 1;
-}
-console.log(JSON.stringify({
-  a: arrowProtected(7),
-  b: cantIsolate("6 + 7"),
-  c: normalAst(9),
-}));
-`,
-      "utf8"
-    );
+    fs.writeFileSync(src, "function selected(x) { return x * 3; } console.log(selected(7));", "utf8");
 
-    const build = runNode([CLI, src, "-o", out, "--selective"]);
-    assert.equal(build.status, 0, build.stderr + build.stdout);
-    assert.ok(
-      build.stderr.includes("cantIsolate") && build.stderr.toLowerCase().includes("warning"),
-      `Expected warning about cantIsolate, got: ${build.stderr}`
-    );
-
-    const bundleText = fs.readFileSync(out, "utf8");
-    assert.ok(!bundleText.includes("ARROW_VM_OK_"));
-
-    const runRes = runNode([out]);
-    assert.equal(runRes.status, 0, runRes.stderr);
-    assert.deepEqual(JSON.parse(runRes.stdout), {
-      a: "ARROW_VM_OK_21",
-      b: 13,
-      c: 10,
-    });
+    for (const selection of [
+      ["--selective"],
+      ["--vm-only", "selected"],
+      ["--skip-vm", "selected"],
+    ]) {
+      const out = path.join(dir, "sel_" + selection[0].slice(2) + ".js");
+      const build = runNode([CLI, src, "-o", out, ...selection, "-q"]);
+      assert.equal(build.status, 1);
+      assert.match(build.stderr, /VM builds always require complete whole-module VM compilation/);
+      assert.equal(fs.existsSync(out), false);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -878,7 +936,7 @@ console.log(JSON.stringify(stress(5)));
       assert.deepEqual(JSON.parse(rWasm.stdout), expected);
 
       // Verify .node and .wasm didn't silently fall back to _D_F by stripping _D_F in memory check:
-      const noFb = fs.readFileSync(out, "utf8").replace(/var _D_F = \([\s\S]*?\);/, 'var _D_F = "";');
+      const noFb = fs.readFileSync(out, "utf8").replace(/\bvar\s+_D_F\s*=\s*\([\s\S]*?\);/, 'var _D_F="";');
       const noFbFile = path.join(dir, `hard_${lvl}_nofb.js`);
       fs.writeFileSync(noFbFile, noFb, "utf8");
       const rNodeStrict = runNode([noFbFile]);
@@ -1043,9 +1101,9 @@ test("legacy proof-derived decryption (--legacy-key-proof / --precheck) and anti
     // Mutating _D_M without updating KDF breaks initialization
     const tampered = fs
       .readFileSync(outNative, "utf8")
-      .replace(/var _D_M = \(\n\s+"([^"]{6})/, (_, prefix) => {
+      .replace(/var _D_M\s*=\s*"([^"]{6})/, (_, prefix) => {
         const flipped = prefix.slice(0, 5) + (prefix[5] === "A" ? "B" : "A");
-        return `var _D_M = (\n  "${flipped}`;
+        return `var _D_M="${flipped}`;
       });
     const tamperFile = path.join(dir, "tampered.js");
     fs.writeFileSync(tamperFile, tampered, "utf8");
@@ -1058,7 +1116,7 @@ test("legacy proof-derived decryption (--legacy-key-proof / --precheck) and anti
   }
 });
 
-test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, --selective + --legacy-key-proof, deep recursion, and standalone .node init", async () => {
+test("hardening edge cases: --anti-debug triggers, inline @cloak-precheck, full-VM legacy proof, deep recursion, and standalone .node init", async () => {
   const { compileBundleToVM } = await importFile(path.join(ROOT, "src", "vm_compiler.js"));
   const { createRng } = await importFile(path.join(ROOT, "src", "ast_obf.js"));
   const { compileNativeNodeAddon } = await importFile(path.join(ROOT, "src", "native_compiler.js"));
@@ -1187,7 +1245,7 @@ console.log("GATE_NUM:" + runApp(21));
     const badGate = runNode([inlOut], { env: { ...process.env, GATE_VAL: "stop" } });
     assert.notEqual(badGate.status, 0, "Failing inline @cloak-precheck must abort bundle");
 
-    // 4. --selective + --legacy-key-proof + --vm-hardening intense parity + wrong-key failure
+    // 4. Full-VM --legacy-key-proof + --vm-hardening intense parity + wrong-key failure
     const selSrc = path.join(dir, "selk.js");
     const selOut = path.join(dir, "selk_out.js");
     fs.writeFileSync(
@@ -1205,7 +1263,6 @@ console.log(plainWrap(9));
       selSrc,
       "-o",
       selOut,
-      "--selective",
       "--vm-hardening",
       "intense",
       "--legacy-key-proof",
@@ -1857,7 +1914,7 @@ console.log(JSON.stringify({
   }
 });
 
-test("[AUDIT-06] handles exports, module, __filename, __dirname, and __jsc_req inside --selective partial VM functions and rejects non-CJS / stripped contexts loudly", () => {
+test("[AUDIT-06] full VM module entries preserve CommonJS bindings, filenames, and nested calls", () => {
   const dir = makeTempDir();
   try {
     const helper = path.join(dir, "helper.js");
@@ -1889,7 +1946,6 @@ function shadowedOnly(module, exports) {
   return module + ":" + exports + ":" + __filename;
 }
 
-/* @cloak-ast */
 function hostDriver() {
   var info = runPartial(6, 7);
   var sh = shadowedOnly("M", "E");
@@ -1908,8 +1964,8 @@ console.log(JSON.stringify(hostDriver()));
       "utf8"
     );
 
-    const build = runNode([CLI, entry, "-r", dir, "--selective", "-o", out, "-q"]);
-    assert.equal(build.status, 0, `--selective cjs build failed: ${build.stderr}`);
+    const build = runNode([CLI, entry, "-r", dir, "-o", out, "-q"]);
+    assert.equal(build.status, 0, `full VM CJS build failed: ${build.stderr}`);
 
     for (const [tier, extraEnv] of [
       [".node", {}],
@@ -1930,59 +1986,19 @@ console.log(JSON.stringify(hostDriver()));
       assert.equal(d.sh, "M:E:shadowed", `${tier} shadowed params failed`);
     }
 
-    // Compile-time rejection when targetContext != "cjs" and function uses CJS bindings
-    for (const badCtx of ["esm", "browser", "stripped"]) {
-      const failOut = path.join(dir, `fail_${badCtx}.js`);
-      const badBuild = runNode([
-        CLI,
-        entry,
-        "-r",
-        dir,
-        "--selective",
-        "--target-context",
-        badCtx,
-        "-o",
-        failOut,
-        "-q",
-      ]);
-      assert.notEqual(badBuild.status, 0, `expected build rejection for ${badCtx}`);
-      const errText = badBuild.stderr + badBuild.stdout;
-      assert.match(errText, new RegExp(badCtx));
-      assert.match(errText, /exports/);
-      assert.match(errText, /module/);
-      assert.match(errText, /__filename/);
-      assert.match(errText, /__dirname/);
-      assert.match(errText, /__jsc_req/);
+    // Partial-VM selection is no longer a user-facing build mode.
+    for (const selection of [
+      ["--selective"],
+      ["--vm-only", "runPartial"],
+      ["--skip-vm", "runPartial"],
+    ]) {
+      const failOut = path.join(dir, "partial_" + selection[0].slice(2) + ".js");
+      const badBuild = runNode([CLI, entry, "-r", dir, ...selection, "-o", failOut, "-q"]);
+      assert.notEqual(badBuild.status, 0);
+      assert.match(badBuild.stderr, /VM builds always require complete whole-module VM compilation/);
+      assert.equal(fs.existsSync(failOut), false);
     }
 
-    // Shadowed-only partial VM function still compiles cleanly under --target-context esm
-    const shadowSrc = path.join(dir, "shadow_esm.js");
-    const shadowOut = path.join(dir, "shadow_esm_out.js");
-    fs.writeFileSync(
-      shadowSrc,
-      `/* @cloak-vm */
-function okShadow(module, exports) {
-  var __filename = "ok";
-  return module + exports + __filename;
-}
-console.log(okShadow("A", "B"));
-`,
-      "utf8"
-    );
-    const shadowBuild = runNode([
-      CLI,
-      shadowSrc,
-      "--selective",
-      "--target-context",
-      "esm",
-      "-o",
-      shadowOut,
-      "-q",
-    ]);
-    assert.equal(shadowBuild.status, 0, `shadowed esm build failed: ${shadowBuild.stderr}`);
-    const shadowRun = runNode([shadowOut]);
-    assert.equal(shadowRun.status, 0, shadowRun.stderr);
-    assert.equal(shadowRun.stdout.trim(), "ABok");
 
     // Runtime fail-fast assertion when stripped/omitted _modCtx is passed to VM entry
     const stripProbe = runNode(

@@ -261,7 +261,7 @@ test("[PHASE-8/M6/M7] locked .mjs modules lower to CommonJS and JSON __proto__ r
 
     const artifact = fs.readFileSync(output, "utf8");
     assert.equal(artifact.includes(PRIVATE_MARKER), false);
-    const envelopeMatch = artifact.match(/var _sealed = Buffer\.from\("([A-Za-z0-9+/=]+)", "base64"\);/);
+    const envelopeMatch = artifact.match(/\bvar\s+_sealed\s*=\s*Buffer\.from\("([A-Za-z0-9+/=]+)"\s*,\s*"base64"\s*\);/);
     assert.ok(envelopeMatch, "locked artifact must embed an encrypted envelope");
     const envelope = Buffer.from(envelopeMatch[1], "base64");
     opened = require("../../src/crypto/crypto").openPayload(

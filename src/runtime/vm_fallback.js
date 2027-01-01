@@ -1,19 +1,178 @@
 "use strict";
 
-const { parseVmImageRuntime } = require("../vm_image");
+const {
+  createVmOpcodeSchema,
+  parseVmImageRuntime,
+  VM_FUSED_BINARY_OPS,
+  VM_FUSED_BINARY_OPCODE_NAMES,
+} = require("../vm_image");
+
+function findMatchingBrace(source, openIndex) {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+
+  for (let i = openIndex; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (lineComment) {
+      if (ch === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (ch === "*" && next === "/") {
+        blockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      lineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return i;
+  }
+  throw new Error("Unable to isolate generated VM dispatch block.");
+}
+
+/**
+ * Convert the generated conditional chain into a per-build switch. A
+ * deterministic permutation derived from the shuffled opcode map changes
+ * handler layout without consuming the shared build PRNG.
+ */
+function buildSwitchDispatcher(source, opcodes, dispatchOpcodeNames = Object.keys(opcodes.nameToByte)) {
+  const start = source.indexOf("          if (_op === ");
+  const fallbackMarker = ' else {\n            throw new Error("E0");\n          }';
+  const fallbackStart = source.indexOf(fallbackMarker, start);
+  if (start < 0 || fallbackStart < 0) {
+    throw new Error("Unable to locate generated VM dispatch block.");
+  }
+
+  const branches = [];
+  let cursor = start;
+  while (cursor < fallbackStart) {
+    const conditionStart = source.indexOf("if (_op ===", cursor);
+    if (conditionStart < 0 || conditionStart >= fallbackStart) break;
+    const conditionEnd = source.indexOf(") {", conditionStart);
+    if (conditionEnd < 0 || conditionEnd >= fallbackStart) {
+      throw new Error("Malformed generated VM dispatch condition.");
+    }
+    const condition = source.slice(conditionStart, conditionEnd + 1);
+    const match = condition.match(/^if\s*\(\s*_op\s*===\s*(\d+)\s*\)$/);
+    const openBrace = conditionEnd + 2;
+    if (!match || source[openBrace] !== "{") {
+      throw new Error("Malformed generated VM opcode handler.");
+    }
+    const closeBrace = findMatchingBrace(source, openBrace);
+    if (closeBrace > fallbackStart) {
+      throw new Error("Generated VM handler overlaps its fallback.");
+    }
+    branches.push({
+      opcode: Number(match[1]),
+      body: source.slice(openBrace + 1, closeBrace),
+    });
+    cursor = closeBrace + 1;
+  }
+
+  const expectedOpcodes = new Set(dispatchOpcodeNames.map((name) => opcodes.nameToByte[name]));
+  if (
+    branches.length === 0 ||
+    new Set(branches.map((branch) => branch.opcode)).size !== branches.length ||
+    branches.length !== expectedOpcodes.size ||
+    branches.some((branch) => !expectedOpcodes.has(branch.opcode))
+  ) {
+    throw new Error("Generated VM dispatch is incomplete or ambiguous.");
+  }
+
+  // Derive a deterministic layout seed from the already randomized opcode map.
+  // This changes textual handler order per build without consuming the shared
+  // build PRNG or making repeated generation for one VM image nondeterministic.
+  let layoutSeed = 0x811c9dc5;
+  for (const [name, byte] of Object.entries(opcodes.nameToByte).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    for (let i = 0; i < name.length; i++) {
+      layoutSeed = Math.imul(layoutSeed ^ name.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    layoutSeed = Math.imul(layoutSeed ^ byte, 0x01000193) >>> 0;
+  }
+  if (layoutSeed === 0) layoutSeed = 0x6d2b79f5;
+  const nextLayoutValue = () => {
+    layoutSeed ^= layoutSeed << 13;
+    layoutSeed ^= layoutSeed >>> 17;
+    layoutSeed ^= layoutSeed << 5;
+    return layoutSeed >>> 0;
+  };
+  for (let i = branches.length - 1; i > 0; i--) {
+    const j = nextLayoutValue() % (i + 1);
+    [branches[i], branches[j]] = [branches[j], branches[i]];
+  }
+
+  const switchSource = [
+    "          switch (_op) {",
+    ...branches.map(({ opcode, body }) =>
+      "            case " + opcode + ": {" + body + "\n              break;\n            }"
+    ),
+    '            default: throw new Error("E0");',
+    "          }",
+  ].join("\n");
+  const fallbackEnd = fallbackStart + fallbackMarker.length;
+  return source.slice(0, start) + switchSource + source.slice(fallbackEnd);
+}
 
 /**
  * Generate the pure-JS VM interpreter source code using the build's shuffled opcodes.
+ * dispatchMode "chain" is retained only for controlled local benchmarking.
  */
-function buildJsVmSource(opcodes, fnName) {
+function buildJsVmSource(opcodes, fnName, options = {}) {
   const b = opcodes.nameToByte;
-  const byteNames = new Array(256);
-  for (const name of Object.keys(b)) byteNames[b[name]] = name;
+  const opcodeSchema = createVmOpcodeSchema(opcodes);
+  const selectedFusedNames = options.fusedOpcodeNames === undefined
+    ? new Set(VM_FUSED_BINARY_OPCODE_NAMES)
+    : new Set(options.fusedOpcodeNames);
+  for (const name of selectedFusedNames) {
+    if (!VM_FUSED_BINARY_OPCODE_NAMES.includes(name) || !Number.isInteger(b[name])) {
+      throw new TypeError("Invalid selected fused VM opcode.");
+    }
+  }
+  for (const name of VM_FUSED_BINARY_OPCODE_NAMES) {
+    if (!selectedFusedNames.has(name)) opcodeSchema[b[name]] = 0;
+  }
+  const schemaLiteral = JSON.stringify(Array.from(opcodeSchema));
+  const dispatchOpcodeNames = Object.keys(b).filter((name) =>
+    !VM_FUSED_BINARY_OPCODE_NAMES.includes(name) || selectedFusedNames.has(name)
+  );
   const parserSource = parseVmImageRuntime.toString();
-  return `
-function ${fnName}(_imgBytes, _hostGlobals) {
-  "use strict";
-  var _parsed = (${parserSource})(_imgBytes, ${JSON.stringify(byteNames)});
+  const fusedExpressions = {
+    ADD: "+", SUB: "-", MUL: "*", DIV: "/", MOD: "%", POW: "**",
+    BIT_AND: "&", BIT_OR: "|", BIT_XOR: "^", SHL: "<<", SHR: ">>", USHR: ">>>",
+    EQ: "==", NEQ: "!=", SEQ: "===", SNEQ: "!==", LT: "<", LTE: "<=",
+    GT: ">", GTE: ">=", IN: "in", INSTANCEOF: "instanceof",
+  };
+  const fusedBranches = VM_FUSED_BINARY_OPS.filter((name) => selectedFusedNames.has(`CONST_PAIR_${name}`)).map((name) => `          } else if (_op === ${b[`CONST_PAIR_${name}`]}) {
+            var _leftIndex = _cdv.getUint16(_ip, true); _ip += 2;
+            var _rightIndex = _cdv.getUint16(_ip, true); _ip += 2;
+            _stk.push(_consts[_leftIndex] ${fusedExpressions[name]} _consts[_rightIndex]);
+`).join("");
+  const source = `\nfunction ${fnName}(_imgBytes, _hostGlobals) {\n  "use strict";\n  var _opcodeSchema = new Uint8Array(${schemaLiteral});\n  var _parsed = (${parserSource})(_imgBytes, _opcodeSchema);
   var _consts = _parsed.consts;
   var _funcs = _parsed.funcs;
 
@@ -36,46 +195,19 @@ function ${fnName}(_imgBytes, _hostGlobals) {
       try {
         while (_ip < _code.length) {
           var _op = _code[_ip++];
+          var _needKind = _opcodeSchema[_op] >>> 4;
           var _need = 0;
-          if (
-            _op === ${b.SET_LOC} || _op === ${b.SET_UP} || _op === ${b.SET_GLOBAL} ||
-            _op === ${b.POP} || _op === ${b.DUP} ||
-            _op === ${b.NEG} || _op === ${b.POS} || _op === ${b.NOT} ||
-            _op === ${b.BIT_NOT} || _op === ${b.TYPEOF} || _op === ${b.VOID} ||
-            _op === ${b.JMP_FALSE} || _op === ${b.JMP_TRUE} ||
-            _op === ${b.THROW} || _op === ${b.RET} || _op === ${b.FOR_IN_KEYS}
-          ) {
-            _need = 1;
-          } else if (
-            _op === ${b.DUP2} || _op === ${b.SWAP} ||
-            _op === ${b.GET_PROP} || _op === ${b.DEL_PROP} || _op === ${b.NEW_REGEX}
-          ) {
-            _need = 2;
-          } else if (_op === ${b.SET_PROP}) {
-            _need = 3;
-          } else if (_op === ${b.NEW_ARR}) {
-            _need = _cdv.getUint16(_ip, true);
-          } else if (_op === ${b.CALL} || _op === ${b.NEW}) {
-            _need = _cdv.getUint16(_ip, true) + 1;
-          } else if (_op === ${b.CALL_METHOD}) {
-            _need = _cdv.getUint16(_ip, true) + 2;
-          } else if (
-            _op === ${b.ADD} || _op === ${b.SUB} || _op === ${b.MUL} ||
-            _op === ${b.DIV} || _op === ${b.MOD} || _op === ${b.POW} ||
-            _op === ${b.BIT_AND} || _op === ${b.BIT_OR} || _op === ${b.BIT_XOR} ||
-            _op === ${b.SHL} || _op === ${b.SHR} || _op === ${b.USHR} ||
-            _op === ${b.EQ} || _op === ${b.NEQ} || _op === ${b.SEQ} ||
-            _op === ${b.SNEQ} || _op === ${b.LT} || _op === ${b.LTE} ||
-            _op === ${b.GT} || _op === ${b.GTE} || _op === ${b.IN} ||
-            _op === ${b.INSTANCEOF}
-          ) {
-            _need = 2;
-          }
+          if (_needKind === 1) _need = 1;
+          else if (_needKind === 2) _need = 2;
+          else if (_needKind === 3) _need = 3;
+          else if (_needKind === 4) _need = _cdv.getUint16(_ip, true);
+          else if (_needKind === 5) _need = _cdv.getUint16(_ip, true) + 1;
+          else if (_needKind === 6) _need = _cdv.getUint16(_ip, true) + 2;
           if (_stk.length < _need) throw new Error("E0");
           if (_op === ${b.CONST}) {
             var _i = _cdv.getUint16(_ip, true); _ip += 2;
             _stk.push(_consts[_i]);
-          } else if (_op === ${b.GET_LOC}) {
+${fusedBranches}          } else if (_op === ${b.GET_LOC}) {
             var _i = _cdv.getUint16(_ip, true); _ip += 2;
             _stk.push(_slots[_i]);
           } else if (_op === ${b.SET_LOC}) {
@@ -274,6 +406,11 @@ function ${fnName}(_imgBytes, _hostGlobals) {
   };
 }
 `.trim();
+
+  const dispatchMode = options.dispatchMode || "switch";
+  if (dispatchMode === "chain") return source;
+  if (dispatchMode !== "switch") throw new TypeError("Unknown JS VM dispatch mode.");
+  return buildSwitchDispatcher(source, opcodes, dispatchOpcodeNames);
 }
 
 module.exports = { buildJsVmSource };

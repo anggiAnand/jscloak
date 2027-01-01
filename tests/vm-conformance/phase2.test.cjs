@@ -54,7 +54,7 @@ ${source}
 }
 
 function replacePayload(bundleText, name) {
-  const pattern = new RegExp(String.raw`var ${name} = \([\s\S]*?\);`);
+  const pattern = new RegExp(String.raw`\bvar\s+${name}\s*=\s*[\s\S]*?;`);
   const matches = bundleText.match(pattern);
   assert.equal(matches && matches.length, 1, "expected one payload declaration for " + name);
   return bundleText.replace(pattern, "var " + name + " = \"\";");

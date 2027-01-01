@@ -1,6 +1,12 @@
 "use strict";
 
 const { getTypeScript } = require("./ts_loader");
+const {
+  createVmOpcodeSchema,
+  VM_IMAGE_MAGIC_V2,
+  VM_FUSED_BINARY_OPS,
+  VM_FUSED_BINARY_OPCODE_NAMES,
+} = require("./vm_image");
 
 // Canonical opcode names; mapped to a random shuffled 0..255 byte table per build.
 const OPCODE_NAMES = [
@@ -53,6 +59,7 @@ const OPCODE_NAMES = [
   "GTE",
   "IN",
   "INSTANCEOF",
+  ...VM_FUSED_BINARY_OPCODE_NAMES,
   "JMP",
   "JMP_FALSE",
   "JMP_TRUE",
@@ -67,6 +74,8 @@ const OPCODE_NAMES = [
   "FOR_IN_KEYS",
   "GET_CTX",
 ];
+
+const FUSED_BINARY_OP_IDS = new Map(VM_FUSED_BINARY_OPS.map((name, index) => [name, index]));
 
 // Explicit binding policy for --selective / partial VM functions (AUDIT-06).
 // Only "cjs" supplies the CJS module envelope; non-CJS target contexts fail loudly at build time.
@@ -478,26 +487,32 @@ class BytecodeUnitCompiler {
 
     const breakStack = [];
     const continueStack = [];
-    const activeFinallies = []; // { finallyBlock, breakDepth, contDepth, hasTry }
+    // Runtime try handlers and finally bodies share one lexical stack so
+    // non-local exits unwind PUSH_TRY frames and run finally blocks in order.
+    const activeUnwinds = []; // { kind, breakDepth, contDepth, finallyBlock?, hasTry? }
 
     const emitFinalliesFromDepth = (minBreakDepth, minContDepth, isReturn) => {
-      const snapshot = [...activeFinallies];
+      const snapshot = [...activeUnwinds];
       try {
         for (let i = snapshot.length - 1; i >= 0; i--) {
-          const af = snapshot[i];
-          const shouldRun =
+          const unwind = snapshot[i];
+          const shouldUnwind =
             isReturn ||
-            (minBreakDepth !== null && af.breakDepth >= minBreakDepth) ||
-            (minContDepth !== null && af.contDepth >= minContDepth);
-          if (!shouldRun) break;
-          // Exclude current & inner finallies while compiling this finally body to avoid recursion
-          activeFinallies.length = i;
-          if (af.hasTry) emitOp("POP_TRY");
-          if (!compileStmt(af.finallyBlock)) return false;
+            (minBreakDepth !== null && unwind.breakDepth >= minBreakDepth) ||
+            (minContDepth !== null && unwind.contDepth >= minContDepth);
+          if (!shouldUnwind) continue;
+          if (unwind.kind === "handler") {
+            emitOp("POP_TRY");
+            continue;
+          }
+          // Exclude this finalizer and its inner scopes while compiling it.
+          activeUnwinds.length = i;
+          if (unwind.hasTry) emitOp("POP_TRY");
+          if (!compileStmt(unwind.finallyBlock)) return false;
         }
         return true;
       } finally {
-        activeFinallies.splice(0, activeFinallies.length, ...snapshot);
+        activeUnwinds.splice(0, activeUnwinds.length, ...snapshot);
       }
     };
 
@@ -753,8 +768,10 @@ class BytecodeUnitCompiler {
         return compileAssignTarget(expr.operand, deltaOp, null, true);
       }
       if (ts.isTypeOfExpression(expr)) {
-        if (ts.isIdentifier(expr.expression) && expr.expression.text !== "undefined") {
-          const r = resolveVar(expr.expression.text);
+        let typeOfTarget = expr.expression;
+        while (ts.isParenthesizedExpression(typeOfTarget)) typeOfTarget = typeOfTarget.expression;
+        if (ts.isIdentifier(typeOfTarget) && typeOfTarget.text !== "undefined") {
+          const r = resolveVar(typeOfTarget.text);
           if (r.kind === "global") {
             emitOp("TYPEOF_GLOBAL");
             emitU16(this.constPool.addString(r.name));
@@ -771,7 +788,8 @@ class BytecodeUnitCompiler {
         return true;
       }
       if (ts.isDeleteExpression(expr)) {
-        const target = expr.expression;
+        let target = expr.expression;
+        while (ts.isParenthesizedExpression(target)) target = target.expression;
         if (ts.isPropertyAccessExpression(target)) {
           if (!compileExpr(target.expression)) return false;
           emitOp("CONST");
@@ -1071,7 +1089,7 @@ class BytecodeUnitCompiler {
           emitOp("CONST");
           emitU16(this.constPool.addUndefined());
         }
-        if (activeFinallies.length > 0) {
+        if (activeUnwinds.some((unwind) => unwind.kind === "finally")) {
           const retSlot = allocTempSlot();
           emitOp("SET_LOC");
           emitU16(retSlot);
@@ -1286,8 +1304,11 @@ class BytecodeUnitCompiler {
         if (!stmt.finallyBlock) {
           const catchLbl = newLabel();
           const endLbl = newLabel();
+          const tryHandler = { kind: "handler", breakDepth: breakStack.length, contDepth: continueStack.length };
           emitJump("PUSH_TRY", catchLbl);
+          activeUnwinds.push(tryHandler);
           if (!compileStmt(stmt.tryBlock)) return false;
+          activeUnwinds.pop();
           emitOp("POP_TRY");
           emitJump("JMP", endLbl);
           markLabel(catchLbl);
@@ -1309,15 +1330,16 @@ class BytecodeUnitCompiler {
         const endLbl = newLabel();
         const errSlot = allocTempSlot();
         const tryFinRec = {
+          kind: "finally",
           finallyBlock: stmt.finallyBlock,
           breakDepth: breakStack.length,
           contDepth: continueStack.length,
           hasTry: true,
         };
         emitJump("PUSH_TRY", catchLbl);
-        activeFinallies.push(tryFinRec);
+        activeUnwinds.push(tryFinRec);
         const tryOk = compileStmt(stmt.tryBlock);
-        activeFinallies.pop();
+        activeUnwinds.pop();
         if (!tryOk) return false;
         emitOp("POP_TRY");
         if (stmt.catchClause) {
@@ -1329,15 +1351,16 @@ class BytecodeUnitCompiler {
           emitOp("POP");
           const finErrLbl = newLabel();
           const catchFinRec = {
+            kind: "finally",
             finallyBlock: stmt.finallyBlock,
             breakDepth: breakStack.length,
             contDepth: continueStack.length,
             hasTry: true,
           };
           emitJump("PUSH_TRY", finErrLbl);
-          activeFinallies.push(catchFinRec);
+          activeUnwinds.push(catchFinRec);
           const catchOk = compileStmt(stmt.catchClause.block);
-          activeFinallies.pop();
+          activeUnwinds.pop();
           if (!catchOk) return false;
           emitOp("POP_TRY");
           emitJump("JMP", finNormalLbl);
@@ -1403,6 +1426,208 @@ class BytecodeUnitCompiler {
     });
     return fnIdx;
   }
+}
+
+
+function createVmDiversificationRng(opcodes) {
+  // Derive a separate deterministic stream from the build's opcode map. Stage 4
+  // must not consume the shared build PRNG and perturb unrelated hardening passes.
+  let state = 0x811c9dc5;
+  for (const [name, byte] of Object.entries(opcodes.nameToByte).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )) {
+    for (let i = 0; i < name.length; i++) {
+      state = Math.imul(state ^ name.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    state = Math.imul(state ^ byte, 0x01000193) >>> 0;
+  }
+  if (state === 0) state = 0x6d2b79f5;
+  const nextU32 = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state >>> 0;
+  };
+  return {
+    int(min, maxInclusive) {
+      return min + (nextU32() % (maxInclusive - min + 1));
+    },
+    shuffle(items) {
+      for (let i = items.length - 1; i > 0; i--) {
+        const j = nextU32() % (i + 1);
+        [items[i], items[j]] = [items[j], items[i]];
+      }
+      return items;
+    },
+  };
+}
+
+function decodeVmInstructions(code, opcodes, schema) {
+  const instructions = [];
+  let offset = 0;
+  while (offset < code.length) {
+    const start = offset;
+    const opcode = code[offset++];
+    const kind = schema[opcode] & 0x0f;
+    const name = opcodes.byteToName[opcode];
+    let operandLength;
+    switch (kind) {
+      case 1: operandLength = 0; break;
+      case 2: case 3: case 4: case 5: operandLength = 2; break;
+      case 6: operandLength = 3; break;
+      case 7: operandLength = 4; break;
+      case 8: operandLength = 4; break;
+      case 9: operandLength = 4; break;
+      default: throw new Error("VM compiler emitted an unknown opcode while diversifying bytecode.");
+    }
+    if (offset + operandLength > code.length) {
+      throw new Error("VM compiler emitted a truncated instruction while diversifying bytecode.");
+    }
+    const operandOffset = offset;
+    offset += operandLength;
+    const instruction = { start, end: offset, opcode, kind, name, operandOffset };
+    if (kind === 8) instruction.branchTarget = offset + code.readInt32LE(operandOffset);
+    instructions.push(instruction);
+  }
+  return instructions;
+}
+
+function permuteVmConstantPool(compiledFunctions, constPool, opcodes, rng) {
+  const count = constPool.items.length;
+  if (count < 2) return { moved: 0, permutation: Array.from({ length: count }, (_, i) => i) };
+  const newToOld = Array.from({ length: count }, (_, i) => i);
+  rng.shuffle(newToOld);
+  if (newToOld.every((oldIndex, newIndex) => oldIndex === newIndex)) {
+    // Avoid a no-op permutation on small pools (especially a two-entry pool).
+    [newToOld[0], newToOld[1]] = [newToOld[1], newToOld[0]];
+  }
+  const oldToNew = new Uint32Array(count);
+  for (let next = 0; next < count; next++) oldToNew[newToOld[next]] = next;
+
+  const schema = createVmOpcodeSchema(opcodes);
+  for (const fn of compiledFunctions) {
+    const code = Buffer.from(fn.code);
+    const instructions = decodeVmInstructions(code, opcodes, schema);
+    for (const instruction of instructions) {
+      if (instruction.kind === 3 || instruction.kind === 6) {
+        const oldIndex = code.readUInt16LE(instruction.operandOffset);
+        if (oldIndex >= count) throw new Error("VM compiler emitted an invalid constant reference.");
+        code.writeUInt16LE(oldToNew[oldIndex], instruction.operandOffset);
+      }
+    }
+    fn.code = code;
+  }
+  const oldItems = constPool.items.slice();
+  constPool.items.length = 0;
+  for (const oldIndex of newToOld) constPool.items.push(oldItems[oldIndex]);
+  return {
+    moved: newToOld.reduce((total, oldIndex, nextIndex) => total + (oldIndex !== nextIndex ? 1 : 0), 0),
+    permutation: newToOld,
+  };
+}
+
+function fuseConstantBinarySequences(compiledFunctions, opcodes, rng) {
+  const schema = createVmOpcodeSchema(opcodes);
+  const constOpcode = opcodes.nameToByte.CONST;
+  let candidates = 0;
+  let fused = 0;
+  let instructionsBefore = 0;
+  let instructionsAfter = 0;
+
+  for (const fn of compiledFunctions) {
+    const code = Buffer.from(fn.code);
+    const instructions = decodeVmInstructions(code, opcodes, schema);
+    instructionsBefore += instructions.length;
+    const branchTargets = new Set(
+      instructions.filter((instruction) => instruction.kind === 8)
+        .map((instruction) => instruction.branchTarget)
+    );
+    const shouldFuse = new Set();
+    for (let i = 0; i + 2 < instructions.length; i++) {
+      const first = instructions[i];
+      const second = instructions[i + 1];
+      const operation = instructions[i + 2];
+      if (first.opcode !== constOpcode || second.opcode !== constOpcode ||
+          !FUSED_BINARY_OP_IDS.has(operation.name) ||
+          branchTargets.has(second.start) || branchTargets.has(operation.start)) {
+        continue;
+      }
+      candidates++;
+      // Keep a mixture of ordinary and fused forms. The per-build stream is
+      // isolated from opcode dispatch/hardening randomness and fixed-seed stable.
+      if (rng.int(0, 99) < 65) shouldFuse.add(i);
+    }
+
+    if (shouldFuse.size === 0) {
+      instructionsAfter += instructions.length;
+      fn.code = code;
+      continue;
+    }
+
+    const parts = [];
+    const oldToNew = new Map();
+    const branchesToPatch = [];
+    let newOffset = 0;
+    let fusedInFunction = 0;
+    for (let i = 0; i < instructions.length;) {
+      const current = instructions[i];
+      oldToNew.set(current.start, newOffset);
+      if (shouldFuse.has(i)) {
+        const second = instructions[i + 1];
+        const operation = instructions[i + 2];
+        const fusedBytes = Buffer.allocUnsafe(5);
+        fusedBytes[0] = opcodes.nameToByte[`CONST_PAIR_${operation.name}`];
+        fusedBytes.writeUInt16LE(code.readUInt16LE(current.operandOffset), 1);
+        fusedBytes.writeUInt16LE(code.readUInt16LE(second.operandOffset), 3);
+        parts.push(fusedBytes);
+        newOffset += fusedBytes.length;
+        fused++;
+        fusedInFunction++;
+        i += 3;
+        continue;
+      }
+      const bytes = Buffer.from(code.subarray(current.start, current.end));
+      parts.push(bytes);
+      if (current.kind === 8) {
+        branchesToPatch.push({
+          newStart: newOffset,
+          oldTarget: current.branchTarget,
+          operandOffset: newOffset + 1,
+        });
+      }
+      newOffset += bytes.length;
+      i++;
+    }
+    oldToNew.set(code.length, newOffset);
+    const diversified = Buffer.concat(parts, newOffset);
+    for (const branch of branchesToPatch) {
+      const target = oldToNew.get(branch.oldTarget);
+      if (target === undefined) {
+        throw new Error("VM superinstruction fusion encountered a branch into a fused instruction.");
+      }
+      diversified.writeInt32LE(target - (branch.newStart + 5), branch.operandOffset);
+    }
+    fn.code = diversified;
+    instructionsAfter += instructions.length - 2 * fusedInFunction;
+  }
+
+  return { candidates, fused, instructionsBefore, instructionsAfter };
+}
+
+function diversifyVmProgram(compiledFunctions, constPool, opcodes) {
+  const rng = createVmDiversificationRng(opcodes);
+  const constants = permuteVmConstantPool(compiledFunctions, constPool, opcodes, rng);
+  const fusion = fuseConstantBinarySequences(compiledFunctions, opcodes, rng);
+  return {
+    // Pool ordering is V1-compatible; only fused instruction encodings require V2.
+    formatVersion: fusion.fused > 0 ? 2 : 1,
+    constantPoolEntriesMoved: constants.moved,
+    constantPoolPermutation: constants.permutation,
+    fusionCandidates: fusion.candidates,
+    fusedInstructions: fusion.fused,
+    instructionsBefore: fusion.instructionsBefore,
+    instructionsAfter: fusion.instructionsAfter,
+  };
 }
 
 function analyzePartialVMFunction(ts, fnNode, moduleTopNames) {
@@ -1757,7 +1982,24 @@ function compileBundleToVM(modules, options = {}) {
     return { ...mod, vmEntryFnId: null, patchedSource };
   });
 
-  // Serialize VM image: [u32 numConsts, ...consts, u32 numFuncs, ...funcs]
+  // Stage 4 diversification is deliberately a post-compile bytecode pass:
+  // constants are permuted with complete reference remapping, then safe
+  // CONST/CONST/binary sequences are fused and branch offsets are repatched.
+  const vmDiversification = options.vmDiversification === false
+    ? {
+        formatVersion: 1,
+        constantPoolEntriesMoved: 0,
+        constantPoolPermutation: Array.from({ length: constPool.items.length }, (_, i) => i),
+        fusionCandidates: 0,
+        fusedInstructions: 0,
+        instructionsBefore: 0,
+        instructionsAfter: 0,
+      }
+    : diversifyVmProgram(compiledFunctions, constPool, opcodes);
+
+  // V1 remains readable for compatibility. Stage 4 output uses an explicit
+  // V2 marker/version because the fused instruction adds a new operand layout.
+  // V2: [u32 JSC2 magic, u32 version=2, u32 numConsts, ...consts, u32 numFuncs, ...funcs]
   const parts = [];
   const pushU32 = (n) => {
     const b = Buffer.allocUnsafe(4);
@@ -1770,6 +2012,10 @@ function compileBundleToVM(modules, options = {}) {
     parts.push(b);
   };
 
+  if (vmDiversification.formatVersion === 2) {
+    pushU32(VM_IMAGE_MAGIC_V2);
+    pushU32(2);
+  }
   pushU32(constPool.items.length);
   for (const c of constPool.items) {
     parts.push(Buffer.from([c.kind]));
@@ -1801,15 +2047,40 @@ function compileBundleToVM(modules, options = {}) {
     vmModules,
     skippedModules,
     selectiveWarnings,
+    vmDiversification: {
+      formatVersion: vmDiversification.formatVersion,
+      constantPoolEntriesMoved: vmDiversification.constantPoolEntriesMoved,
+      fusionCandidates: vmDiversification.fusionCandidates,
+      fusedInstructions: vmDiversification.fusedInstructions,
+      instructionsBefore: vmDiversification.instructionsBefore,
+      instructionsAfter: vmDiversification.instructionsAfter,
+    },
+    // This descriptor is produced alongside the serialized image so package
+    // policy and backend selection do not infer architecture from opcode
+    // counts, current image versions, or a hard-coded instruction catalogue.
+    vmCapabilities: {
+      architecture: "stack",
+      imageFormat: "jsc-vm",
+      imageFormatVersion: vmDiversification.formatVersion,
+      instructionSchema: vmDiversification.formatVersion === 2
+        ? "jsc-opcode-schema-v2"
+        : "jsc-opcode-schema-v1",
+      operandEncoding: "schema-defined-little-endian",
+      supportedBackends: ["native", "wasm", "javascript"],
+    },
   };
 }
 
 module.exports = {
   OPCODE_NAMES,
+  FUSED_BINARY_OPS: VM_FUSED_BINARY_OPS,
   CONST_TAG,
   PARTIAL_VM_BINDINGS,
   VALID_TARGET_CONTEXTS,
   analyzePartialVMFunction,
   compileBundleToVM,
   createOpcodeTable,
+  diversifyVmProgram,
+  fuseConstantBinarySequences,
+  permuteVmConstantPool,
 };

@@ -11,7 +11,7 @@ const test = require("node:test");
 
 const { createRng } = require("../../src/ast_obf");
 const { compileBundleToVM } = require("../../src/vm_compiler");
-const { parseVmImage } = require("../../src/vm_image");
+const { parseVmImageRuntime } = require("../../src/vm_image");
 const { decryptPayload, makeCipherParams } = require("../../src/packager");
 
 const ROOT = path.resolve(__dirname, "../..");
@@ -93,6 +93,9 @@ function buildBundle(dir, name, options = {}) {
     "--profile", options.profile || (options.nativeOnly ? "native" : "portable"),
     "--vm-hardening", "standard",
     "--anti-debug-policy", options.nativeOnly ? "enforce" : "observe",
+    // These tests inspect payload-key declarations directly; loader obfuscation
+    // has dedicated coverage in tests/loader-obfuscator.test.cjs.
+    "--loader-obfuscation", "off",
   ];
   if (options.noWasm) args.push("--no-wasm");
   if (options.keyed) {
@@ -122,17 +125,17 @@ function buildBundle(dir, name, options = {}) {
 }
 
 function extractPayloadExpression(bundle, name) {
-  const marker = "var " + name + " = ";
-  const start = bundle.indexOf(marker);
-  assert.notEqual(start, -1, "missing embedded payload declaration: " + name);
-  const expressionStart = start + marker.length;
-  const end = bundle.indexOf(";\n", expressionStart);
+  const declaration = new RegExp("\\bvar\\s+" + name + "\\s*=\\s*");
+  const match = declaration.exec(bundle);
+  assert.ok(match, "missing embedded payload declaration: " + name);
+  const expressionStart = match.index + match[0].length;
+  const end = bundle.indexOf(";", expressionStart);
   assert.notEqual(end, -1, "unterminated embedded payload declaration: " + name);
   return vm.runInNewContext(bundle.slice(expressionStart, end), Object.create(null), { timeout: 1000 });
 }
 
 function extractBase64(bundle, name) {
-  const pattern = new RegExp("var " + name + " = Buffer\\.from\\(\"([A-Za-z0-9+/=]*)\", \"base64\"\\);");
+  const pattern = new RegExp("\\bvar\\s+" + name + "\\s*=\\s*Buffer\\.from\\(\"([A-Za-z0-9+/=]*)\"\\s*,\\s*\"base64\"\\s*\\);");
   const match = bundle.match(pattern);
   assert.ok(match, "missing embedded base64 declaration: " + name);
   return Buffer.from(match[1], "base64");
@@ -156,18 +159,9 @@ function decryptKeyedFallback(bundle) {
 }
 
 function extractOpcodeTable(bundle) {
-  const match = bundle.match(/\)\(_imgBytes,\s*(\[[\s\S]*?\])\);/);
-  assert.ok(match, "fallback interpreter opcode-name table was not found");
-  const byteNames = JSON.parse(match[1]);
-  const nameToByte = {};
-  const byteToName = {};
-  for (let i = 0; i < byteNames.length; i++) {
-    if (byteNames[i]) {
-      nameToByte[byteNames[i]] = i;
-      byteToName[i] = byteNames[i];
-    }
-  }
-  return { byteNames, nameToByte, byteToName };
+  const match = bundle.match(/\bvar\s+_opcodeSchema\s*=\s*new Uint8Array\((\[[\s\S]*?\])\);/);
+  assert.ok(match, "fallback interpreter numeric opcode schema was not found");
+  return { schema: new Uint8Array(JSON.parse(match[1])) };
 }
 
 function runtimeEnv(overrides = {}) {
@@ -254,10 +248,10 @@ test("[PHASE-5] protection-strength evidence assessment", async (t) => {
         metrics[artifact.name] = {
           launcherBytes: artifact.bytes,
           nativePayloadBytes: decryptEmbedded(artifact.source, "N").length,
-          wasmPayloadBytes: artifact.source.includes("var _D_W =")
+          wasmPayloadBytes: /\bvar\s+_D_W\s*=/.test(artifact.source)
             ? (extractPayloadExpression(artifact.source, "_D_W") ? decryptEmbedded(artifact.source, "W").length : 0)
             : 0,
-          fallbackPayloadBytes: !artifact.name.includes("keyed") && artifact.source.includes("var _D_F =")
+          fallbackPayloadBytes: !artifact.name.includes("keyed") && /\bvar\s+_D_F\s*=/.test(artifact.source)
             ? (extractPayloadExpression(artifact.source, "_D_F") ? decryptEmbedded(artifact.source, "F").length : 0)
             : null,
         };
@@ -323,16 +317,18 @@ test("[PHASE-5] protection-strength evidence assessment", async (t) => {
       }
 
       const fallbackObject = JSON.parse(decryptEmbedded(hybrid.source, "F").toString("utf8"));
-      assert.equal(Object.keys(fallbackObject.astSources).length, 0);
+      assert.equal(Object.hasOwn(fallbackObject, "astSources"), false);
       assert.ok(fallbackObject.vmImageB64.length > 0);
+      assert.doesNotMatch(hybrid.source, /new Function\s*\(/);
 
       const opcodeTable = extractOpcodeTable(hybrid.source);
-      assert.ok(opcodeTable.byteNames.length === 256);
-      assert.ok(Object.keys(opcodeTable.nameToByte).length > 0);
+      assert.equal(opcodeTable.schema.length, 256);
+      assert.ok(opcodeTable.schema.some((kind) => (kind & 0x0f) !== 0));
+      assert.doesNotMatch(hybrid.source, /byteNames|GET_GLOBAL|SET_GLOBAL/);
 
       const vmImage = Buffer.from(fallbackObject.vmImageB64, "base64");
-      const parsedImage = parseVmImage(vmImage, { byteToName: opcodeTable.byteToName });
-      const constants = parsedImage.constants.map((constant) => constant.value);
+      const parsedImage = parseVmImageRuntime(vmImage, opcodeTable.schema);
+      const constants = parsedImage.constantRecords.map((constant) => constant.value);
       assert.ok(constants.includes(MARKER_TEXT), "recovered VM constants omitted synthetic string marker");
       assert.ok(constants.includes(MARKER_NUMBER), "recovered VM constants omitted synthetic numeric marker");
       assert.ok(constants.includes(MARKER_PROPERTY), "recovered VM constants omitted property marker");
@@ -547,8 +543,8 @@ test("[PHASE-5] protection-strength evidence assessment", async (t) => {
     });
 
     await t.test("[PHASE-5][PROTECT-06] security claims are traceable and absolute protection language is removed", () => {
-      const security = fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8");
-      const roadmap = fs.readFileSync(path.join(ROOT, "DEVELOPMENT_ROADMAP.md"), "utf8");
+      const security = fs.readFileSync(path.join(ROOT, "docs", "SECURITY.md"), "utf8");
+      const roadmap = fs.readFileSync(path.join(ROOT, "docs", "DEVELOPMENT_ROADMAP.md"), "utf8");
       assert.match(security, /client-side code protection is not a security boundary/i);
       assert.match(security, /src\/native_compiler\.js/);
       assert.match(security, /src\/runtime\/anti_debug\.js/);

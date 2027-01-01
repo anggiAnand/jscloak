@@ -20,9 +20,12 @@ const {
 } = require("../../src/runtime/vm_wasm_tpl");
 const { buildNativeCSource } = require("../../src/runtime/vm_core_tpl");
 const { buildJsVmSource } = require("../../src/runtime/vm_fallback");
+const { finalizeJavaScriptArtifact } = require("../../src/runtime/finalizer");
 const { encryptPayload, decryptPayload, makeCipherParams } = require("../../src/packager");
 const {
+  createVmOpcodeSchema,
   parseVmImage,
+  parseVmImageRuntime,
   serializeVmImage,
 } = require("../../src/vm_image");
 
@@ -181,18 +184,19 @@ test("[PHASE-3][IMAGE-01] VM image format parses, preserves all constant tags, a
   assert.equal(parsed.functions.every((fn) => fn.numParams <= fn.numLocals), true);
   assert.deepEqual(serialized, vm.vmImage);
   assert.equal(parsed.byteLength, vm.vmImage.length);
-  assert.equal(Object.prototype.hasOwnProperty.call(parsed, "version"), false);
+  assert.equal(parsed.version, vm.vmDiversification.formatVersion, "the image version matches the selected bytecode transformations");
   assert.equal(Object.prototype.hasOwnProperty.call(parsed, "magic"), false);
   assert.deepEqual(parseVmImage(vm.vmImage, vm.opcodes), parsed);
 
   // The smallest supported raw image has zero constants and zero functions.
   const minimalImage = makeRawImage([], []);
   const minimalParsed = parseVmImage(minimalImage, vm.opcodes);
+  assert.equal(minimalParsed.version, 1, "legacy unversioned images are read as V1");
   assert.equal(minimalParsed.constantCount, 0);
   assert.equal(minimalParsed.functionCount, 0);
   assert.deepEqual(serializeVmImage(minimalParsed), minimalImage);
 
-  // The raw stream has no magic/version fields. Those checks belong to the native/WASM envelope.
+  // The compiler emits V2 with a format marker; legacy V1 images remain readable.
   const nativeC = buildNativeCSource(
     vm.vmImage,
     vm.opcodes,
@@ -360,6 +364,119 @@ test("[PHASE-3][IMAGE-03/04] native, WASM, and fallback readers reject malformed
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("[PHASE-3][JS-VM-01] fallback parser uses numeric metadata and a deterministic per-build dispatcher", () => {
+  const vm = compileFixture(0x13572468);
+  const repeated = compileFixture(0x13572468);
+  const other = compileFixture(0x24681357);
+  const switchSource = buildJsVmSource(vm.opcodes, "createPhase3Switch");
+  const repeatedSource = buildJsVmSource(repeated.opcodes, "createPhase3Switch");
+  const otherSource = buildJsVmSource(other.opcodes, "createPhase3Switch");
+
+  assert.equal(switchSource, repeatedSource, "same seed must produce identical JS VM dispatch source");
+  assert.notEqual(switchSource, otherSource, "different seeds should diversify numeric dispatch output");
+  assert.match(switchSource, /switch \(_op\)/);
+  assert.doesNotMatch(switchSource, /byteNames|GET_GLOBAL|SET_GLOBAL|"CONST"/);
+
+  const cases = [...switchSource.matchAll(/^\s*case (\d+): \{/gm)].map((match) => Number(match[1]));
+  assert.equal(cases.length, Object.keys(vm.opcodes.nameToByte).length);
+  assert.equal(new Set(cases).size, cases.length);
+  const otherCases = [...otherSource.matchAll(/^\s*case (\d+): \{/gm)].map((match) => Number(match[1]));
+  assert.notDeepEqual(cases, otherCases, "different seeds should change emitted handler ordering");
+
+  const schema = createVmOpcodeSchema(vm.opcodes);
+  assert.equal(schema.length, 256);
+  assert.equal(schema.reduce((count, value) => count + ((value & 0x0f) !== 0 ? 1 : 0), 0),
+    Object.keys(vm.opcodes.nameToByte).length);
+  const malformedSchema = Uint8Array.from(schema);
+  malformedSchema[vm.opcodes.nameToByte.RET] = 0x91;
+  assert.throws(
+    () => parseVmImageRuntime(vm.vmImage, malformedSchema),
+    (error) => error && error.message === "E0"
+  );
+  assert.throws(
+    () => parseVmImageRuntime(vm.vmImage, new Proxy(schema, {})),
+    (error) => error && error.message === "E0"
+  );
+  assert.throws(
+    () => createVmOpcodeSchema({ nameToByte: { RET: 7, THROW: 7 } }),
+    (error) => error && error.message === "E0"
+  );
+  assert.throws(
+    () => createVmOpcodeSchema({ nameToByte: { UNKNOWN: 7 } }),
+    (error) => error && error.message === "E0"
+  );
+
+  const chainSource = buildJsVmSource(vm.opcodes, "createPhase3Chain", { dispatchMode: "chain" });
+  assert.match(chainSource, /if \(_op ===/);
+  assert.doesNotMatch(chainSource, /switch \(_op\)/);
+
+  const switchFactory = new Function(switchSource + "\nreturn createPhase3Switch;")();
+  const chainFactory = new Function(chainSource + "\nreturn createPhase3Chain;")();
+  const entryId = getFunctionEntry(vm);
+  const switchResult = runModuleEntry(switchFactory(vm.vmImage, { console }), entryId, ROOT);
+  const chainResult = runModuleEntry(chainFactory(vm.vmImage, { console }), entryId, ROOT);
+  assert.deepEqual(switchResult, chainResult);
+  assert.deepEqual(switchResult.values, [undefined, null, false, true, 1.25, "﻿phase-three-string", 12n]);
+  assert.equal(switchResult.add, 6);
+  assert.equal(switchResult.closure, 7);
+});
+
+test("[PHASE-3][FINALIZER-01] complete launcher finalization preserves header, directives, interfaces, and runtime behavior", () => {
+  const source = [
+    "#!/usr/bin/env node",
+    "/* Protected by JSCloak */",
+    "/* Profile-specific comment is not part of the external contract. */",
+    '"use strict";',
+    "var longInternalIdentifier = 40;",
+    "function namedInternalFunction(longParameterName) {",
+    "  var localVariableName = longInternalIdentifier + longParameterName;",
+    "  return localVariableName;",
+    "}",
+    "module.exports = { publicProtocolField: namedInternalFunction(2), requireType: typeof require };",
+    "",
+  ].join("\n");
+  const finalized = finalizeJavaScriptArtifact(source);
+  const readable = finalizeJavaScriptArtifact(source, { minify: false });
+  const lines = finalized.split(/\r?\n/);
+
+  assert.equal(readable, source, "diagnostic no-minify mode retains source formatting exactly");
+  assert.match(readable, /longParameterName|localVariableName/,
+    "diagnostic no-minify mode skips runtime-local mangling");
+
+  assert.equal(lines[0], "#!/usr/bin/env node");
+  assert.equal(lines[1], "/* Protected by JSCloak */");
+  assert.match(finalized, /^#![^\r\n]*\r?\n\/\* Protected by JSCloak \*\/\r?\n"use strict";/);
+  assert.ok(finalized.length < source.length, "finalized source should be compacted");
+  assert.match(finalized, /longInternalIdentifier/,
+    "top-level package bindings remain stable for payload inspection");
+  assert.doesNotMatch(finalized, /longParameterName|localVariableName/,
+    "function parameters and local bindings are mangled");
+  assert.match(finalized, /publicProtocolField/);
+  assert.match(finalized, /requireType/);
+  assert.match(finalized, /typeof require/);
+
+  const execution = spawnSync(process.execPath, ["-e", [
+    "const vm = require('node:vm');",
+    "const module = { exports: {} };",
+    "vm.runInNewContext(" + JSON.stringify(finalized) + ", { module, require: function() {} });",
+    "process.stdout.write(JSON.stringify(module.exports));",
+  ].join("\n")], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(execution.status, 0, execution.stderr);
+  assert.deepEqual(JSON.parse(execution.stdout), {
+    publicProtocolField: 42,
+    requireType: "function",
+  });
+
+  assert.throws(
+    () => finalizeJavaScriptArtifact('"use strict"; module.exports = 1;'),
+    /hashbang/
+  );
+  assert.throws(
+    () => finalizeJavaScriptArtifact("#!/usr/bin/env node\nmodule.exports = 1;"),
+    /marker/
+  );
 });
 
 test("[PHASE-3][IMAGE-05] encrypted payload decoding applies bounded decompression and normalizes failures", () => {

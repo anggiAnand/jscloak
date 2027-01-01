@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { buildJsVmSource } = require("./vm_fallback");
+const { getVmFusedOpcodeNames } = require("../vm_image");
 const { buildWasmBridgeSource } = require("./vm_wasm_tpl");
 
 const ROOT = path.resolve(__dirname, "..", "..");
@@ -13,6 +14,7 @@ function buildPortableMinimalCryptoLoader({
   credentialProviderBytes = null,
   keyEnv = "JSCLOAK_KEY",
   vmOpcodes,
+  vmImage = null,
   wasmImportMap = null,
   hasWasmVm = false,
 }) {
@@ -43,7 +45,14 @@ function buildPortableMinimalCryptoLoader({
   const sealedB64 = sealedEnvelope.toString("base64");
   const providerB64 = cryptoWasmProviderBytes.toString("base64");
   const credentialProviderB64 = credentialProviderBytes ? credentialProviderBytes.toString("base64") : "";
-  const jsVmSource = buildJsVmSource(vmOpcodes, "_buildJsVm");
+  const fusedOpcodeNames = Buffer.isBuffer(vmImage)
+    ? getVmFusedOpcodeNames(vmImage, vmOpcodes)
+    : undefined;
+  const jsVmSource = buildJsVmSource(
+    vmOpcodes,
+    "_buildJsVm",
+    fusedOpcodeNames === undefined ? {} : { fusedOpcodeNames }
+  );
   const wasmVmSource = hasWasmVm ? buildWasmBridgeSource("_buildWasmVm", wasmImportMap) : "";
 
   const source = [
@@ -197,7 +206,7 @@ function buildPortableMinimalCryptoLoader({
     "    if (Object.prototype.hasOwnProperty.call(cache, key)) return cache[key].exports;",
     "    var record = moduleMap[key];",
     '    if (!record) throw new Error("E0");',
-    "    var currentModule = record.id === bundle.entryId ? module : { exports: {}, id: key, filename: __filename, loaded: false };",
+    "    var currentModule = { exports: {}, id: key, filename: __filename, loaded: false };",
     "    cache[key] = currentModule;",
     "    vmExec(record.vmEntryFnId, currentModule.exports, [currentModule.exports, requireModule, currentModule, __filename, __dirname]);",
     "    currentModule.loaded = true;",

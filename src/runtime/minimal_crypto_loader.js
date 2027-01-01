@@ -250,9 +250,10 @@ async function _run() {
     if (Object.prototype.hasOwnProperty.call(_cache, cacheKey)) return _cache[cacheKey].exports;
     var record = _modMap[cacheKey];
     if (!record) throw new Error("E0");
-    var currentModule = (record.id === _meta.entryId)
-      ? module
-      : { exports: {}, id: cacheKey, filename: __filename, loaded: false };
+    // Keep the application entry module separate from the outer loader module.
+    // The outer module exports _execution (a Promise); reusing it here makes
+    // CommonJS entry exports accidentally resolve the Promise to itself.
+    var currentModule = { exports: {}, id: cacheKey, filename: __filename, loaded: false };
     _cache[cacheKey] = currentModule;
     _vmExec(record.vmEntryFnId, currentModule.exports, [
       currentModule.exports,

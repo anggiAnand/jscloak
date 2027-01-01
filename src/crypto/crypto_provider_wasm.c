@@ -13,7 +13,8 @@
 #define JSC_MAX_AAD_BYTES (1024u * 1024u)
 #define JSC_MAX_INFO_BYTES 4096u
 #define JSC_MAX_PASSWORD_BYTES 1024u
-#define JSC_ARGON2_MAX_MEMORY_KIB (256u * 1024u)
+#define JSC_ARGON2_MAX_MEMORY_KIB (64u * 1024u)
+#define JSC_ARGON2_MAX_WORK_KIB_PASSES (256u * 1024u)
 #define JSC_ARGON2_MAX_PASSES 10u
 #define JSC_ARGON2_MAX_LANES 16u
 #define JSC_WASM_MAX_MEMORY_BYTES (512u * 1024u * 1024u)
@@ -133,7 +134,8 @@ __attribute__((visibility("default"))) int32_t w_argon2id(
         !jsc_range_valid(out_ptr, 32u) ||
         lanes == 0u || lanes > JSC_ARGON2_MAX_LANES ||
         passes == 0u || passes > JSC_ARGON2_MAX_PASSES ||
-        memory_kib < 8u * lanes || memory_kib > JSC_ARGON2_MAX_MEMORY_KIB) return -1;
+        memory_kib < 8u * lanes || memory_kib > JSC_ARGON2_MAX_MEMORY_KIB ||
+        memory_kib > JSC_ARGON2_MAX_WORK_KIB_PASSES / passes) return -1;
     work_bytes = (size_t)memory_kib * 1024u;
     if (work_bytes > UINT32_MAX) return -1;
     work_area = (void *)(uintptr_t)w_alloc((uint32_t)work_bytes);
