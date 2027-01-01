@@ -1,282 +1,245 @@
 # JSCloak
 
 [![CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=testing&event=push)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml?query=branch%3Atesting+event%3Apush)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**JSCloak** is a JavaScript and TypeScript obfuscation tool combining source transformation with a custom bytecode virtual machine. It is designed to increase the effort required to inspect or modify distributed client-side code.
+JSCloak is a JavaScript and TypeScript code obfuscator and packager for Node.js. It combines AST transforms, whole-program bytecode compilation into a native Node-API VM, and optional authenticated encryption for locked builds.
 
-> **Security boundary:** Obfuscation does not make client-side code or embedded secrets inaccessible to a person who controls the machine on which it runs. Keep authoritative authorization decisions and long-lived secrets on infrastructure you control.
+> **Security boundary:** Client-side obfuscation raises the cost of casual inspection. A person who controls the machine running the bundle can inspect, instrument, and patch process memory after execution begins. Keep authoritative authorization checks and long-lived secrets on infrastructure you control.
 
-## Contents
+## Table of Contents
 
-| Section | Description |
-|---|---|
-| [Features](#features) | High-level capabilities |
-| [How it works](#how-it-works) | Build pipeline overview |
-| [Requirements](#requirements) | Runtime and toolchain prerequisites |
-| [Installation](#installation) | Get the project running |
-| [Quick start](#quick-start) | Basic usage |
-| [Protection presets](#protection-presets) | Standard and Maximum protection policy |
-| [Build profiles](#build-profiles) | Native and portable runtime composition |
-| [Locked artifacts](#locked-artifacts) | Encrypted packaging and credential modes |
-| [CLI reference](#cli-reference) | Common command-line options |
-| [Testing](#testing) | Run tests and CI |
-| [Project layout](#project-layout) | Main source directories |
-| [Security](#security) | Threat model and implementation details |
-| [Contributing](#contributing) | Contribution workflow |
-| [License](#license) | License terms |
+- [Features](#features)
+- [How It Works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Presets and Profiles](#presets-and-profiles)
+- [Locked Artifacts](#locked-artifacts)
+- [Detached Signatures](#detached-signatures)
+- [CLI Reference](#cli-reference)
+- [Testing](#testing)
+- [Project Layout](#project-layout)
+- [Security](#security)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Features
 
-- JavaScript and TypeScript input with local module bundling.
-- AST-based transformations, including identifier renaming, constant transformation, and control-flow flattening; generated JavaScript launchers are also compacted and have eligible local bindings mangled without renaming external properties.
-- Full-program bytecode virtualization for supported application modules, with unsupported constructs rejected before artifact emission.
-- Per-build VM diversification, including constant-pool permutation and selected fused instructions, across native, WebAssembly, and JavaScript execution tiers.
-- Standard and Maximum protection presets, separate from native and portable runtime profiles.
-- Native Node-API execution, with an optional portable profile.
-- Configurable runtime checks and anti-debug policy.
-- Optional authenticated locked artifacts using ChaCha20-Poly1305, Argon2id, and HPKE recipient wrapping.
-- Authenticated locked artifacts with strict whole-module VM eligibility; native and portable profiles use a dedicated minimal loader and never emit an AST source fallback.
-- Cross-platform build and test automation for supported Node.js environments.
+- **Module bundling and TypeScript lowering:** Resolves local CommonJS, ESM, and JSON imports from an entry point and lowers modern syntax to ES5 primitives.
+- **Whole-program bytecode VM:** Compiles bundled modules into per-build diversified bytecode (`JSC2` with constant-pool permutation and fused constant-binary operations) and rejects unsupported constructs before packaging.
+- **Native Node-API and portable WASM/JS tiers:** Runs bytecode inside a compiled `.node` addon by default, with an opt-in portable profile that adds a `.wasm` interpreter and a JavaScript VM tier.
+- **Dispatcher hardening and anti-debug:** Applies mixed boolean-arithmetic (MBA) state transitions, 256-slot indirect handler dispatch, handler cloning (`intense`), and opt-in OS tracer/debugger probes in native builds.
+- **Authenticated locked artifacts:** Encrypts the packaged VM payload with ChaCha20-Poly1305 behind a per-build 32-byte data-encryption key (DEK), wrapped via recovery key, Argon2id password, or X25519 HPKE recipients.
+- **Launcher transforms and Ed25519 signing:** Obfuscates the outer JavaScript bootstrap, compacts output with Terser, and supports detached Ed25519 artifact signing and verification.
 
-JSCloak is a build-time tool. It does not replace server-side authorization, secret management, code signing, or operating-system isolation.
+## How It Works
 
-## How it works
-
-1. **Collect modules** reachable from the selected entry point.
-2. **Lower syntax** into the supported compilation subset.
-3. **Transform the AST** according to the selected options.
-4. **Compile the complete application bundle** into the selected VM image representation; unsupported constructs fail before packaging.
-5. **Build and package runtime components** for the selected profile.
-6. **Initialize the generated program** with runtime validation and backend selection.
-
-Not every JavaScript construct is eligible for VM compilation. Selective compilation and compatibility checks determine which functions can be represented by the VM. See [SECURITY.md](docs/SECURITY.md) for backend behaviour and limitations.
+1. `src/bundler.js` collects all local modules reachable from your entry file.
+2. `src/lowerer.js` rewrites local `require` calls, `import.meta`, and modern syntax (including TypeScript) into ES5 primitives.
+3. `src/ast_obf.js` applies optional source identifier renaming, constant encoding, and control-flow flattening.
+4. `src/vm_compiler.js` compiles the bundle into a serialized VM image (`v1` or `JSC2` `v2`) and permutes constants and fuses eligible constant binary sequences.
+5. `src/native_compiler.js` builds the native `.node` addon and, under `--profile portable`, the `.wasm` runtime.
+6. `src/packager.js`, `src/runtime/loader_obfuscator.js`, and `src/runtime/finalizer.js` assemble, obfuscate, and finalize the single-file Node.js artifact.
 
 ## Requirements
 
-- **Node.js 18 or later.**
-- **A supported C toolchain** and matching Node.js headers for native builds.
-- **Clang/LLVM and wasm-ld** when building the portable WebAssembly tier.
-- **TypeScript 5 or later** when processing TypeScript input or running TypeScript-dependent fixtures. TypeScript is an optional peer dependency.
-
-Toolchain availability varies by platform. Consult the [CI workflow](.github/workflows/ci.yml) and its completed runs for current validation evidence.
+- **Node.js 18 or later** (CI tests Node.js 22.x and 24.x).
+- **C compiler and Node headers** (`gcc`, `clang`, or `cc`, plus `node_api.h`) for native `.node` builds. On Windows, you also need matching `node.lib` (`NODE_INCLUDE_DIR` and `NODE_LIB_FILE` or `NODE_LIB_DIR` override auto-discovery).
+- **Clang and `wasm-ld`** to build the portable `.wasm` VM tier and the freestanding WASM crypto helper.
+- **`binutils` (`nm`, `strings`, and `objdump` on Windows)** to run the native inspection checks in `npm test`.
+- **TypeScript 5 or later** (optional peer dependency) when bundling `.ts` inputs or running the full test suite.
 
 ## Installation
 
-Clone the repository:
+Clone the repository and install runtime dependencies (`terser`):
 
 ```sh
 git clone https://github.com/anggiAnand/jscloak.git
 cd jscloak
+npm install
 ```
 
-Install TypeScript if your project uses TypeScript or you want to run the TypeScript integration fixtures:
+Install TypeScript if you process `.ts` files or run the test suite:
 
 ```sh
-npm install --no-save --no-package-lock typescript@5
+npm install --no-save --no-package-lock typescript@5.9.3
 ```
 
-The CLI can be invoked directly with Node.js; no global installation is required.
+You can invoke `node jscloak.js` from the repository root without a global install.
 
-## Quick start
+## Usage
 
-Protect a JavaScript entry point with the default Standard preset and native runtime profile:
+Protect a JavaScript file with the default `standard` preset and `native` profile:
 
 ```sh
-node jscloak.js ./src/index.js --output ./dist/index.protected.js
+node jscloak.js ./app.js -o ./dist/app.protected.js
 ```
 
-Choose the native-only Maximum preset:
+Use the `maximum` preset (native-only with intense VM hardening):
 
 ```sh
-node jscloak.js ./src/index.js --preset maximum --output ./dist/index.maximum.js
+node jscloak.js ./app.js --preset maximum -o ./dist/app.maximum.js
 ```
 
-For TypeScript input:
+Protect a TypeScript entry point and preserve exported names:
 
 ```sh
-node jscloak.js ./src/index.ts --root ./ --output ./dist/index.protected.js
+node jscloak.js ./app.ts --root ./ --preserve createClient,PublicError -o ./dist/app.protected.js
 ```
 
-Preserve names that must remain stable across an API boundary:
-
-```sh
-node jscloak.js ./src/index.js --preserve createClient,PublicError
-```
-
-Show all available options:
+Inspect all CLI flags:
 
 ```sh
 node jscloak.js --help
 ```
 
-## Protection presets
+## Presets and Profiles
 
-A protection preset defines the user-facing security policy. It is separate from the runtime profile, which determines which VM execution tiers are packaged.
+Presets define your protection policy. Profiles define which VM backends JSCloak packages.
 
-**Standard** is the default. It requires complete VM compilation, uses the existing standard VM hardening level, and keeps the native runtime as the default profile. Select the portable profile separately when additional execution tiers are needed.
+| Preset | Profile | Native `.node` | Application `.wasm` | JS VM Tier | VM Hardening |
+|---|---|---|---|---|---|
+| `standard` (default) | `native` (default) | Required | Omitted | Omitted | `standard` (configurable) |
+| `standard` | `portable` | Included if built | Included unless `--no-wasm` | Included | `standard` (configurable) |
+| `maximum` | Locked to `native` | Required | Omitted | Omitted | Locked to `intense` |
 
-**Maximum** is a native-only preset. It requires successful native Node-API compilation, enables intense native VM hardening, and omits the application WASM and JavaScript VM fallback tiers. It fails rather than silently downgrading when native compilation is unavailable. It cannot be combined with `--profile portable`, `--no-compile`, `--no-vm`, or a conflicting explicit `--vm-hardening` value.
-
-```sh
-# Standard + portable runtime tiers
-node jscloak.js ./src/index.js --preset standard --profile portable
-
-# Maximum + native-only + intense hardening
-node jscloak.js ./src/index.js --preset maximum
-```
-
-`--no-minify` is a diagnostic/compatibility opt-out for compact formatting and finalizer local identifier mangling. It keeps expanded formatting, still verifies the required hashbang, JSCloak marker, strict-mode directive, and JavaScript syntax, and does not disable VM compilation or change the VM image. The selected loader obfuscation level still applies.
-
-`--loader-obfuscation` applies source-level transforms to the assembled JavaScript loader independently of `--no-minify`: `off` disables them, `standard` (default) conceals eligible strings in a lazy split pool, and `aggressive` also flattens the generated string-decoder helper. This changes loader source appearance, not the crypto or VM security guarantees.
-
-The separate `--no-vm` AST-only mode is outside both VM preset guarantees. It does not receive the whole-program virtualization contract. The AST transformation switches (`--no-rename`, `--no-const-enc`, and `--no-flatten`) affect eligible source transformations or launcher snippets. They are not controls for VM dispatcher diversification, VM constant-pool encryption, or backend handler representation. Pre-compilation renaming may change source-level names that are later represented in the VM image, but it does not select or rewrite the VM instruction schema.
-
-## Build profiles
-
-For Standard builds, JSCloak provides two runtime profiles:
-
-- **native (default):** requires a successful native Node-API build and does not package the portable WebAssembly or JavaScript VM fallback tiers.
-- **portable (explicit opt-in):** packages the native tier when available, a WebAssembly VM tier unless `--no-wasm` is selected, and a JavaScript VM fallback. The JavaScript fallback is more inspectable and is accompanied by a warning.
-
-Maximum is always native-only; the runtime profile is therefore not configurable for that preset.
-
-Choose the profile explicitly when portability is required:
+`maximum` rejects `--profile portable`, `--no-compile`, `--no-vm`, or any `--vm-hardening` value other than `intense`.
 
 ```sh
-node jscloak.js ./src/index.js --preset standard --profile portable --output ./dist/index.portable.js
+# Standard preset with portable backends (.node + .wasm + JS VM)
+node jscloak.js ./app.js --preset standard --profile portable -o ./dist/app.portable.js
+
+# Maximum preset (native-only, intense hardening)
+node jscloak.js ./app.js --preset maximum -o ./dist/app.maximum.js
 ```
 
-The portable profile is a compatibility option, not an equivalent security boundary. Backend selection and failure handling are described in [SECURITY.md](docs/SECURITY.md).
+- **Launcher formatting (`--no-minify`):** Retains readable launcher formatting and skips Terser local-name mangling. VM compilation, syntax validation, and `--loader-obfuscation` transforms (`off`, `standard`, `aggressive`) still run.
+- **AST-only mode (`--no-vm`):** Skips bytecode compilation and applies AST transforms only. It operates outside `standard` and `maximum` VM guarantees and rejects `--legacy-key-proof` and `--precheck`.
+- **Portable runtime toggles:** When testing a `portable` bundle, set `JSCLOAK_FORCE_WASM=1` to skip `.node` and run `.wasm`, `JSCLOAK_FALLBACK=1` to run the JavaScript VM tier, or `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` to silence the fallback stderr notice.
 
-### VM eligibility and locked artifacts
+## Locked Artifacts
 
-Locked packaging is separate from ordinary obfuscation. Every VM-enabled build—native, portable, and locked—requires strict whole-module VM eligibility: every bundled executable module must have a valid entry in the serialized VM image. Unsupported constructs and `@cloak-ast` modules fail before native/WASM compilation or artifact emission; VM builds never retain residual application source as a fallback. Portable artifacts contain only VM execution tiers (native, application WASM, and/or the JavaScript bytecode interpreter), and tier selection never exits the VM. The explicit `--no-vm` mode remains a separate AST-only product path and is not covered by the VM guarantee. Locked builds additionally encrypt the serialized VM payload and use a dedicated minimal loader; they continue to reject prechecks and launcher-side JavaScript. Locked artifacts do not contain an AST-source fallback or the ordinary self-decrypting launcher.
-
-The native profile packages a platform-bound native VM payload. The portable profile packages a JavaScript VM image plus the available native and application-WASM VM tiers. Portable locked execution warns on stderr when it selects the JavaScript VM tier; `JSCLOAK_SUPPRESS_FALLBACK_WARNING=1` suppresses only that notice. `--no-wasm` omits the application VM's WASM tier, not the separate crypto-only WASM helper required to unlock a portable artifact.
-
-Build a locked artifact with a generated recovery key:
+Adding `--key`, `--password`, or `--recipients` switches JSCloak to a dedicated minimal loader that encrypts the VM payload with ChaCha20-Poly1305 before emission. Locked builds reject selective/AST fallbacks and prechecks, and refuse to run if authentication fails.
 
 ```sh
-node jscloak.js ./src/index.js --key --output ./dist/index.locked.js
+# Symmetric 32-byte recovery key (printed once to stderr as unpadded base64url)
+node jscloak.js ./app.js --key -o ./dist/app.locked.js
+
+# Argon2id passphrase mode
+JSCLOAK_BUILD_PASSWORD="correct-horse-battery" node jscloak.js ./app.js --password -o ./dist/app.locked.js
+
+# X25519 HPKE multi-recipient mode (JSON array of 1 to 16 raw 32-byte base64url public keys)
+node jscloak.js ./app.js --recipients ./customers.json -o ./dist/app.locked.js
 ```
 
-The build generates a random 32-byte recovery key and reports its unpadded base64url form to standard error. Store it separately from the artifact. At runtime, provide it through `JSCLOAK_KEY`, or use `--key-env <name>` to select a custom environment-variable name. Do not place the key in source control, artifact text, shell history, or process arguments.
+For `--recipients`, supply raw 32-byte X25519 keys encoded as unpadded 43-character base64url strings (SPKI/PKCS8 PEM files are rejected). You can generate a raw keypair with Node's `crypto.generateKeyPairSync("x25519")` by extracting the trailing 32 bytes of DER (`spki` for `customers.json` and `pkcs8` for `JSCLOAK_PRIVATE_KEYS`).
 
-Two alternative modes are available. `--password` reads the build password from `JSCLOAK_BUILD_PASSWORD`; the generated artifact reads `JSCLOAK_PASSWORD` at runtime. Literal command-line passwords are not accepted. `--recipients <file.json>` reads a JSON array of 1–16 unpadded-base64url X25519 public keys; runtime private keys are supplied through `JSCLOAK_PRIVATE_KEYS` as a JSON array (maximum 4,096 UTF-8 bytes and 16 keys). The symmetric key and recipient private keys are 32 bytes each. Passwords are UTF-8 and limited to 1,024 bytes.
+At runtime, supply the credential through the corresponding environment variable (`JSCLOAK_KEY`, a custom `--key-env`, `JSCLOAK_PASSWORD`, or `JSCLOAK_PRIVATE_KEYS` JSON array). If no environment credential succeeds and a controlling terminal is present, the loader prompts up to two times without touching application stdin or stdout.
 
-When the selected environment credential is absent or fails authentication, the loader can prompt through the controlling terminal. The prompt does not consume application stdin or write the secret to stdout. It allows at most two interactive attempts. After successful authentication, `--remember` can offer to save only the 32-byte data-encryption key (DEK) in the platform credential store. `--forget` removes the saved DEK for that artifact and exits before application VM initialization:
+Locked artifacts accept two runtime storage flags before VM startup:
 
 ```sh
-node ./dist/index.locked.js --remember
-node ./dist/index.locked.js --forget
+node ./dist/app.locked.js --remember
+node ./dist/app.locked.js --forget
 ```
 
-Storage uses Linux Secret Service (`secret-tool`), Windows Credential Manager, or macOS Keychain. If the platform credential store is unavailable, JSCloak does not fall back to a plaintext file. Remembering is a convenience feature, not a second factor; the DEK remains accessible according to the current user's OS credential-store permissions.
+`--remember` requires unlocking the artifact first and, when a controlling TTY is present, prompts `[y/N]` to store the 32-byte DEK in Linux Secret Service (`secret-tool`), Windows Credential Manager, or macOS Keychain. `--forget` deletes the stored DEK for that bundle and exits.
 
-### Detached artifact signatures
+> **Breaking change from legacy builds:** `--key` no longer accepts an inline string or acts as a proof-only check. Pass `--legacy-key-proof` (with `JSCLOAK_BUILD_LEGACY_KEY` / `JSCLOAK_LEGACY_KEY`) on non-locked builds to opt into the old proof behavior.
 
-For publisher-authenticity checks, create a detached Ed25519 signature after building the protected artifact and verify it with trusted public keys before running the artifact:
+See [docs/LOCKED_ARTIFACT_FORMAT.md](docs/LOCKED_ARTIFACT_FORMAT.md) and [docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md](docs/CRYPTOGRAPHIC_LOADER_ENVELOPE_V1.md) for wire layout and key-derivation limits.
+
+## Detached Signatures
+
+Use `sign` and `verify` to attach an out-of-band Ed25519 signature over the SHA-256 digest of the final `.js` artifact:
 
 ```sh
-node jscloak.js sign ./dist/index.locked.js --key ./release-private.pem
-node jscloak.js verify ./dist/index.locked.js --key ./trusted-publisher.pem
+node jscloak.js sign ./dist/app.locked.js --key ./release-private.pem [--signature ./custom.sig.json]
+node jscloak.js verify ./dist/app.locked.js --key ./trusted-public.pem [--signature ./custom.sig.json]
 ```
 
-The default sidecar is `index.locked.js.sig.json`. Keep the private signing key outside the artifact and under release-process control. Verification keys must come from a trusted channel independent of the artifact. Multiple `--key` options can be supplied to `verify` during key rotation. Signing binds the exact artifact bytes through a streamed SHA-256 digest and Ed25519 signature. Encrypted PEM private keys may use `JSCLOAK_SIGNING_KEY_PASSPHRASE`; the passphrase is removed from the signing process environment before key import.
+By default, JSCloak writes `<artifact>.sig.json` and refuses to overwrite an existing signature file. You can pass `--key` multiple times during `verify` for key rotation and set `JSCLOAK_SIGNING_KEY_PASSPHRASE` when signing with an encrypted PEM key. Running `node ./dist/app.locked.js` skips signature verification, so run `verify` in your deployment check before executing the artifact.
 
-Verification is a separate command: running `node ./dist/index.locked.js` directly does not verify its sidecar. A party able to replace the artifact can also replace its loader, so the verifier itself and trusted keys must be obtained through a trusted channel. Detached signatures detect artifact changes only when verification is performed; they do not prevent a process owner from inspecting or patching runtime memory, and they do not provide rollback protection for older valid artifacts.
-
-The `--key` meaning is a breaking change: it now enables encrypted packaging with a generated 32-byte recovery key and takes no argument. The former proof-only behaviour is isolated behind `--legacy-key-proof` for standard, non-locked artifacts; that proof is not encryption. Ordinary obfuscation and locked-format details are described in [SECURITY.md](docs/SECURITY.md) and the [locked-artifact format specification](docs/LOCKED_ARTIFACT_FORMAT.md).
-
-## CLI reference
+## CLI Reference
 
 | Option | Description |
 |---|---|
-| `-o, --output <file>` | Output protected JavaScript file. |
-| `-r, --root <dir>` | Project root for resolving local imports. |
-| `-p, --preserve <names>` | Comma-separated names excluded from renaming. |
-| `--compiler <cc>` | Select a compatible C compiler. |
-| `--preset <name>` | Protection policy: `standard` (default) or `maximum` (native-only, intense hardening). |
-| `--profile <name>` | Standard runtime profile: `native` (default) or `portable`. |
-| `--vm-hardening <level>` | Native/WASM VM dispatcher hardening: `off`, `standard`, or `intense`; Maximum requires `intense`. |
-| `--anti-debug-policy <mode>` | Anti-debug policy: `off`, `observe`, or `enforce`. |
-| `--anti-debug` | Compatibility alias for the enforcing policy. |
-| --key | Build a locked artifact with a generated 32-byte recovery key; no argument. |
-| --key-env <name> | Runtime variable for symmetric recovery key; defaults to JSCLOAK_KEY. |
-| --password | Build a password-locked artifact using JSCLOAK_BUILD_PASSWORD; runtime uses JSCLOAK_PASSWORD. |
-| --recipients <file.json> | Build for 1–16 X25519 recipients from a base64url JSON array. |
-| --legacy-key-proof | Retain the former local proof-only behavior for standard builds; not encryption. |
-| --legacy-key-env <name> | Runtime variable for the legacy proof; defaults to JSCLOAK_LEGACY_KEY. |
-| --legacy-key-build-env <name> | Build-time variable for the legacy proof; defaults to JSCLOAK_BUILD_LEGACY_KEY. |
-| `--precheck <file.js>` | Load a pre-initialization JavaScript check. |
-| `--precheck-expected <value>` | Expected precheck result. |
-| `--no-compile` | Skip native compilation where the selected profile permits it. |
-| `--no-wasm` | Skip the portable WebAssembly VM tier. Portable locked artifacts still embed the crypto-only WASM helper needed for password/recipient unlocking. |
-| `--no-vm` | Use the separate AST-only mode, outside the Standard/Maximum VM guarantees. |
-| `--no-minify` | Keep expanded formatting and skip final local-name mangling; loader transforms and header/syntax checks remain enabled. |
-| `--loader-obfuscation <level>` | Loader source transforms: `off`, `standard` (default), or `aggressive`; independent of `--no-minify`. |
-| `--selective`, `--vm-only`, `--skip-vm` | Removed. VM-enabled builds require complete whole-module virtualization; use `--no-vm` for the separate AST-only mode. |
-| `--no-rename` | Disable pre-compilation AST identifier renaming and eligible snippet renaming; does not disable VM dispatcher/opcode diversification. |
-| `--no-const-enc` | Disable AST-source and eligible snippet constant transforms; it is not a VM constant-pool encryption switch. |
-| `--no-flatten` | Disable AST-source and eligible snippet control-flow flattening; it does not flatten VM instruction streams. |
-| `--debug-telemetry` | Enable gated diagnostics. |
-| `--force-recloak` | Permit processing existing JSCloak output. |
-| `--seed <integer>` | Set a deterministic build seed. |
-| `-q, --quiet` | Suppress normal status output. |
-| `-v, --version` | Print the version. |
-| `-h, --help` | Print CLI help. |
+| `-o, --output <file>` | Output file path |
+| `-r, --root <dir>` | Project root directory for relative imports |
+| `-p, --preserve <names>` | Comma-separated identifier names to preserve |
+| `--compiler <cc>` | C compiler (`gcc`, `clang`, or `cc`) |
+| `--preset <name>` | Protection preset: `standard` (default) or `maximum` |
+| `--profile <name>` | Runtime profile: `native` (default) or `portable` |
+| `--vm-hardening <lvl>` | VM hardening level: `off`, `standard` (default), or `intense` |
+| `--anti-debug` | Enable anti-debug checks (`native` profile only) |
+| `--anti-debug-policy <mode>` | Anti-debug policy: `off` (default), `observe`, or `enforce` |
+| `--key` | Encrypt output with a generated 32-byte recovery key (also accepts Ed25519 PEM path under `sign`/`verify`) |
+| `--key-env <var>` | Runtime environment variable for `--key` (default: `JSCLOAK_KEY`) |
+| `--signature <file>` | Override default `<artifact>.sig.json` path under `sign` and `verify` |
+| `--password` | Encrypt output with Argon2id using `JSCLOAK_BUILD_PASSWORD` |
+| `--recipients <file.json>` | Encrypt output for 1 to 16 X25519 public keys (base64url JSON array) |
+| `--legacy-key-proof` | Legacy runtime key check for non-locked builds (not encryption) |
+| `--legacy-key-env <var>` | Runtime variable for legacy proof (default: `JSCLOAK_LEGACY_KEY`) |
+| `--legacy-key-build-env <var>` | Build variable for legacy proof (default: `JSCLOAK_BUILD_LEGACY_KEY`) |
+| `--precheck <file.js>` | Pre-initialization JS check script (standard builds) |
+| `--precheck-expected <val>` | Expected return value for `--precheck` / `@cloak-precheck` |
+| `--no-compile` | Skip native addon build (`portable` profile) |
+| `--no-wasm` | Skip application `.wasm` runtime (`portable` profile) |
+| `--no-vm` | Skip VM compilation and apply AST transforms only |
+| `--no-minify` | Keep unminified launcher formatting |
+| `--loader-obfuscation <level>` | Launcher obfuscation: `off`, `standard` (default), or `aggressive` |
+| `--no-rename` | Skip identifier renaming |
+| `--no-const-enc` | Skip source constant encoding |
+| `--no-flatten` | Skip control-flow flattening |
+| `--debug-telemetry` | Enable diagnostics when `JSCLOAK_DEBUG=1` |
+| `--force-recloak` | Allow re-processing an already-protected artifact |
+| `--seed <int>` | Deterministic PRNG seed |
+| `-q, --quiet` | Suppress build status output |
+| `-v, --version` | Print version and exit |
+| `-h, --help` | Print CLI help and exit |
 
 ## Testing
 
-Run the complete test suite:
+Build the native and WASM cryptographic providers (if modifying files under `src/crypto/` or `vendor/crypto/`) and run the full test suite:
 
 ```sh
+npm run build:crypto-provider
+npm run build:crypto-wasm-provider
 npm test
 ```
 
-Install the optional TypeScript peer dependency first when running TypeScript integration cases. The suite covers CLI behaviour, transformed program execution, VM semantics, runtime validation, native/WebAssembly integration, secure-zero behaviour under optimization, portable locked runtime-tier selection, and cross-provider cryptographic vectors. `npm run build:crypto-provider` and `npm run build:crypto-wasm-provider` build the native and freestanding WASM cryptographic providers.
+The hosted matrix in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `ubuntu-24.04`, `windows-2022`, and `macos-26` on Node.js 22.x and 24.x. All six jobs passed on commit `f698aa3` in [run 53208973649](https://github.com/anggiAnand/jscloak/actions/runs/53208973649).
 
-The current hosted qualification matrix exercises Ubuntu 24.04, Windows 2022, and macOS 26 on Node.js 22.x and 24.x. The integrated encrypted-loader/M1 revision (`ebd2e113`) passed all six jobs in [run 52927751150](https://github.com/anggiAnand/jscloak/actions/runs/52927751150). This qualifies the tested provider build and regression matrix; it does not prove that every process-memory copy, register, or compiler spill is erased. The earlier Phase 9-only baseline is retained in [run 52888822268](https://github.com/anggiAnand/jscloak/actions/runs/52888822268).
+## Project Layout
 
-When changing compiler or runtime code, add focused regression coverage and run the complete suite. Report platform-specific skips and toolchain limitations accurately.
-
-## Project layout
-
-| Path | Purpose |
+| Path | Role |
 |---|---|
-| `jscloak.js` | CLI entry point and build orchestration. |
-| `src/bundler.js` | Local module collection. |
-| `src/lowerer.js` | Syntax lowering. |
-| `src/ast_obf.js` | AST transformations. |
-| `src/vm_compiler.js` | Custom VM compilation. |
-| `src/native_compiler.js` | Native and WebAssembly build orchestration. |
-| `src/runtime/` | Runtime templates and hardening logic. |
-| `src/packager.js` | Generated artifact construction. |
-| `tests/` | Unit and integration tests. |
-| [Security documentation](docs/SECURITY.md) | Security model, backend design, evidence, and limitations. |
+| `jscloak.js` | CLI parser, `sign`/`verify` subcommands, and build orchestrator |
+| `src/bundler.js` | Dependency graph traversal and CJS/ESM/JSON collection |
+| `src/lowerer.js` | TypeScript and modern JS syntax lowering |
+| `src/ast_obf.js` | Identifier renaming, constant encoding, and AST control-flow flattening |
+| `src/vm_compiler.js` | Bytecode compiler and post-compile diversification passes |
+| `src/vm_image.js` | Versioned (`v1` / `JSC2` `v2`) image serializer and C/JS validators |
+| `src/native_compiler.js` | Native `.node` and `wasm32` C compilation wrapper |
+| `src/packager.js` | Standard and locked artifact assembly |
+| `src/artifact_signature.js` | Detached Ed25519 signing and verification |
+| `src/crypto/` | Envelope v1, locked payload framing, HACL/Monocypher N-API and WASM providers |
+| `src/runtime/` | Native/WASM/JS VM templates, minimal loaders, anti-debug probes, and finalizer |
+| `scripts/` | Build scripts for the native and WASM crypto providers |
+| `tests/` | Conformance, diversification, security, signature, and integration suites |
+| `docs/` | Security model, binary format specifications, and development records |
 
 ## Security
 
-JSCloak increases the cost of casual inspection; it does not make a client-controlled program confidential or tamper-proof. Native binaries and WebAssembly can be analyzed, and runtime state can be observed by the process owner.
-
-The native profile reduces the number of packaged execution tiers. The portable profile trades some of that separation for compatibility and includes a more inspectable fallback. Runtime checks and anti-debugging signals can be bypassed and must not be used as the sole basis for trust or authorization.
-
-See [SECURITY.md](docs/SECURITY.md) for the threat model, backend mechanisms, cryptographic limitations, and test evidence.
+Read [docs/SECURITY.md](docs/SECURITY.md) for the full threat model, backend isolation details, cryptographic limitations, and tested behavior.
 
 ## Contributing
 
-Contributions are welcome. Issues and pull requests should describe the problem, expected behaviour, and relevant test evidence.
+Open an issue or pull request targeting `main` with a reproduction, updated tests, and exact `npm test` results (including Node.js version, OS, and compiler). Avoid committing generated bundles, compiled binaries, `.env` files, or credentials.
 
-Before submitting a change:
-
-1. Include a minimal reproduction for bug fixes where practical.
-2. Add or update tests for runtime, compiler, or CLI changes.
-3. Run `npm test` and report the Node.js version, operating system, compiler, and skipped checks.
-4. Update documentation when changing user-facing behaviour or security assumptions.
-5. Do not commit generated bundles, native binaries, local environment files, credentials, or unrelated build output.
-
-Pull requests should target **main**. Keep changes focused and explain compatibility impact and trade-offs. For suspected vulnerabilities, use GitHub private vulnerability reporting where available rather than publishing exploit details in a public issue.
+Report security issues through GitHub Security Advisories instead of filing public issues.
 
 ## License
 
-JSCloak is distributed under the MIT License. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
