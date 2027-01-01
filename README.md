@@ -1,6 +1,6 @@
 # JSCloak
 
-[![CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=testing&event=push)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml?query=branch%3Atesting+event%3Apush)
+[![JSCloak CI](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anggiAnand/jscloak/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 JSCloak is a JavaScript and TypeScript code obfuscator and packager for Node.js. It combines AST transforms, whole-program bytecode compilation into a native Node-API VM, and optional authenticated encryption for locked builds.
