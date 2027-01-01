@@ -144,6 +144,7 @@ static int32_t wh_SWAP(WExecCtx *ctx) {
 static int32_t wh_NEW_OBJ(WExecCtx *ctx) { (void)ctx; W_REQUIRE_STK(1u); g_stk[g_sp++] = h_obj(); return 0; }
 static int32_t wh_NEW_ARR(WExecCtx *ctx) {
   uint16_t cnt = ru16(ctx->code + ctx->ip); ctx->ip += 2u;
+  W_REQUIRE_POP(cnt);
   int32_t ah = h_arr((uint32_t)(uintptr_t)&g_stk[g_sp - cnt], cnt);
   g_sp -= cnt;
   W_REQUIRE_STK(1u);

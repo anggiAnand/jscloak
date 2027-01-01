@@ -451,6 +451,15 @@ console.log(ioGlue(5));
     const rAst = runNode([outAst]);
     assert.equal(rAst.status, 0, rAst.stderr);
     assert.equal(rAst.stdout.trim(), "38");
+
+    const proofWithNoVm = runNode([CLI, src, "-o", path.join(dir, "bad_proof_ast.js"), "--no-vm", "--legacy-key-proof", "-q"]);
+    assert.equal(proofWithNoVm.status, 1);
+    assert.match(proofWithNoVm.stderr, /--legacy-key-proof and prechecks require VM mode/);
+    const precheckPath = path.join(dir, "precheck.js");
+    fs.writeFileSync(precheckPath, "module.exports = true;\n", "utf8");
+    const precheckWithNoVm = runNode([CLI, src, "-o", path.join(dir, "bad_precheck_ast.js"), "--no-vm", "--precheck", precheckPath, "-q"]);
+    assert.equal(precheckWithNoVm.status, 1);
+    assert.match(precheckWithNoVm.stderr, /--legacy-key-proof and prechecks require VM mode/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -578,12 +587,13 @@ test("--compiler clang and interactive prompt mode", () => {
   }
 });
 
-test("regression tests for bugs 1-10 across .node, .wasm, JS fallback, and --no-vm", () => {
+test("regression tests for bugs 1-12 across .node, .wasm, JS fallback, and --no-vm", () => {
   const dir = makeTempDir();
   try {
     const src = path.join(dir, "reg.js");
     const outVm = path.join(dir, "reg_vm.js");
     const outNoVm = path.join(dir, "reg_novm.js");
+    const outNoRename = path.join(dir, "reg_no_rename.js");
 
     const bigArr = Array.from({ length: 300 }, (_, i) => i).join(",");
     const deepTry =
@@ -707,6 +717,21 @@ function testBug10() {
   return [same, arguments.expTag];
 }
 
+function testBug11() {
+  var obj = { a: 1 };
+  var removed = delete (((obj.a)));
+  return [typeof (((neverDeclaredAuditName))), removed, Object.prototype.hasOwnProperty.call(obj, "a")];
+}
+
+function testBug12() {
+  var obj = { x: 2n };
+  obj.x **= 3n;
+  var arr = [3n];
+  var index = 0;
+  arr[index] **= 2n;
+  return [String(obj.x), String(arr[0])];
+}
+
 console.log(JSON.stringify({
   b1: testBug1(),
   b2: testBug2(),
@@ -718,6 +743,8 @@ console.log(JSON.stringify({
   b8: [testBug8(false), testBug8(true)],
   b9: testBug9(10, 20),
   b10: testBug10(7),
+  b11: testBug11(),
+  b12: testBug12(),
 }));
 `,
       "utf8"
@@ -728,6 +755,8 @@ console.log(JSON.stringify({
 
     const bNoVm = runNode([CLI, src, "-o", outNoVm, "--no-vm", "-q"]);
     assert.equal(bNoVm.status, 0, bNoVm.stderr + bNoVm.stdout);
+    const bNoRename = runNode([CLI, src, "-o", outNoRename, "--no-rename", "-q"]);
+    assert.equal(bNoRename.status, 0, bNoRename.stderr + bNoRename.stdout);
 
     const expected = JSON.parse(runNode([src]).stdout);
     assert.deepEqual(expected.b1, [true, true, true, true]);
@@ -746,12 +775,15 @@ console.log(JSON.stringify({
     assert.deepEqual(expected.b8, ["outer:outer", "outer:inner:outer"]);
     assert.equal(expected.b9, 32);
     assert.deepEqual(expected.b10, [true, "EXPANDO_OK_7"]);
+    assert.deepEqual(expected.b11, ["undefined", true, false]);
+    assert.deepEqual(expected.b12, ["8", "9"]);
 
     for (const [label, args, env] of [
       [".node", [outVm], process.env],
       [".wasm", [outVm], { ...process.env, JSCLOAK_FORCE_WASM: "1" }],
       ["JS fallback", [outVm], { ...process.env, JSCLOAK_FALLBACK: "1" }],
       ["--no-vm", [outNoVm], process.env],
+      ["--no-rename", [outNoRename], process.env],
     ]) {
       const r = runNode(args, { env });
       assert.equal(r.status, 0, `${label} failed: ${r.stderr}\n${r.stdout}`);

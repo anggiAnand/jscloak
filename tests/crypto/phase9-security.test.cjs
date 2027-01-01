@@ -51,6 +51,48 @@ function makeMinimalVmImage(retOpcode = 0x7f) {
   ]);
 }
 
+test("[AUDIT-M3] negative PRNG seeds are normalized to bounded 64-bit state", () => {
+  const first = createRng(-1n);
+  const second = createRng(-1n);
+  const values = Array.from({ length: 32 }, () => first.nextU32());
+  const repeated = Array.from({ length: 32 }, () => second.nextU32());
+  assert.deepEqual(values, repeated);
+  assert.ok(values.some((value) => value !== 0), "negative seeds must not collapse the xorshift state to zero");
+});
+
+test("[AUDIT-H3] break and return pop plain try/catch handlers before leaving their scope", () => {
+  const source = `
+function breakOut() {
+  while (true) { try { break; } catch (ignored) {} }
+  try { throw new Error("outer-break"); } catch (error) { return error.message; }
+}
+function returnOut() {
+  try { try { return 17; } catch (ignored) {} } finally { throw new Error("outer-return"); }
+}
+console.log([breakOut(), (function() { try { return returnOut(); } catch (error) { return error.message; } })()]);
+`;
+  const moduleRecord = {
+    id: 0,
+    filePath: path.join(process.cwd(), ".audit-h3-seed.js"),
+    relPath: "audit-h3-seed.js",
+    renamedSource: source,
+    loweredSource: source,
+    isJson: false,
+    hasAsyncGenerator: false,
+    astTagged: new Set(),
+    vmTagged: new Set(),
+    origNameMap: new Map(),
+  };
+  const compiled = compileBundleToVM([moduleRecord], { rng: createRng(991n) });
+  const makeFallback = new Function(
+    buildJsVmSource(compiled.opcodes, "createAuditH3Fallback") + "\nreturn createAuditH3Fallback;"
+  )();
+  const observed = [];
+  const run = makeFallback(compiled.vmImage, { console: { log: (value) => observed.push(value) } });
+  run(compiled.modules[0].vmEntryFnId, undefined, [{ exports: {} }, () => {}, { exports: {} }, "audit-h3.js", "."]);
+  assert.deepEqual(observed, [["outer-break", "outer-return"]]);
+});
+
 function createDeterministicRandom(seed = 0x6d2b79f5) {
   let state = seed >>> 0;
   function next() {

@@ -13,6 +13,7 @@ const {
   createRng,
   NameFactory,
   renameModuleAST,
+  renameBlockScopedFunctionsOnly,
   encryptModuleConstants,
   flattenModuleControlFlow,
 } = require("./src/ast_obf");
@@ -383,6 +384,9 @@ function protectProject(entryFile, outputFile, options = {}) {
   if (!useVm && (selective || skipVm.length > 0 || vmOnly.length > 0)) {
     throw new Error("--selective, --vm-only, and --skip-vm apply only to partial VM compilation; use --no-vm alone for AST-only builds.");
   }
+  if (!useVm && (legacyKeyProof || precheckFile || precheckExpected !== null && precheckExpected !== undefined)) {
+    throw new Error("--legacy-key-proof and prechecks require VM mode; they cannot be used with --no-vm.");
+  }
   let effectiveLegacyKeySecret = legacyKeySecret;
   if (legacyKeyProof && (effectiveLegacyKeySecret === null || effectiveLegacyKeySecret === undefined)) {
     effectiveLegacyKeySecret = process.env[legacyKeyBuildEnv];
@@ -470,6 +474,15 @@ function protectProject(entryFile, outputFile, options = {}) {
         factory,
         preserve,
         mod
+      );
+    } else if (!mod.isJson && !enableRename) {
+      // Block-scoped function declarations need distinct bindings for VM slot
+      // allocation even when ordinary identifier renaming is disabled.
+      mod.renamedSource = renameBlockScopedFunctionsOnly(
+        mod.loweredSource,
+        mod.filePath,
+        rng,
+        factory
       );
     } else {
       mod.renamedSource = mod.loweredSource;

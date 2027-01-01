@@ -206,7 +206,7 @@ function buildPortableMinimalCryptoLoader({
     "    if (Object.prototype.hasOwnProperty.call(cache, key)) return cache[key].exports;",
     "    var record = moduleMap[key];",
     '    if (!record) throw new Error("E0");',
-    "    var currentModule = record.id === bundle.entryId ? module : { exports: {}, id: key, filename: __filename, loaded: false };",
+    "    var currentModule = { exports: {}, id: key, filename: __filename, loaded: false };",
     "    cache[key] = currentModule;",
     "    vmExec(record.vmEntryFnId, currentModule.exports, [currentModule.exports, requireModule, currentModule, __filename, __dirname]);",
     "    currentModule.loaded = true;",

@@ -177,6 +177,35 @@ test("[PHASE-5] native locked loader authenticates before loading the VM and omi
   }
 });
 
+test("[PHASE-5] requiring a locked artifact resolves the entry module exports", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jscloak_phase5_require_exports_"));
+  try {
+    const input = path.join(dir, "exports.js");
+    const output = path.join(dir, "exports_locked.js");
+    fs.writeFileSync(input, "exports.answer = 42;\n", "utf8");
+    const build = buildCli(input, output, ["--key"]);
+    assert.equal(build.status, 0, build.stderr + build.stdout);
+    const keyMatch = build.stderr.match(/Recovery key \(base64url; keep it separate from the artifact\): ([A-Za-z0-9_-]{43})/);
+    assert.ok(keyMatch, "build must emit the recovery key");
+    const requireScript = [
+      "Promise.resolve(require(" + JSON.stringify(output) + ")).then((value) => {",
+      "  if (value.answer !== 42) throw new Error('wrong exported value');",
+      "  process.stdout.write(String(value.answer));",
+      "}).catch((error) => { console.error(error); process.exitCode = 1; });",
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["-e", requireScript], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 30000,
+      env: { ...process.env, JSCLOAK_KEY: keyMatch[1] },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "42");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("[PHASE-5] password and multi-recipient CLI modes package authenticated native loaders", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jscloak_phase5_modes_"));
   let recipientPrivateKey;

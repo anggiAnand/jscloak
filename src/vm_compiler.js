@@ -488,8 +488,17 @@ class BytecodeUnitCompiler {
     const breakStack = [];
     const continueStack = [];
     const activeFinallies = []; // { finallyBlock, breakDepth, contDepth, hasTry }
+    const activeTryHandlers = []; // plain try/catch handlers that must be popped on non-local exits
 
     const emitFinalliesFromDepth = (minBreakDepth, minContDepth, isReturn) => {
+      for (let i = activeTryHandlers.length - 1; i >= 0; i--) {
+        const handler = activeTryHandlers[i];
+        const shouldPop = isReturn ||
+          (minBreakDepth !== null && handler.breakDepth >= minBreakDepth) ||
+          (minContDepth !== null && handler.contDepth >= minContDepth);
+        if (!shouldPop) continue;
+        emitOp("POP_TRY");
+      }
       const snapshot = [...activeFinallies];
       try {
         for (let i = snapshot.length - 1; i >= 0; i--) {
@@ -762,8 +771,10 @@ class BytecodeUnitCompiler {
         return compileAssignTarget(expr.operand, deltaOp, null, true);
       }
       if (ts.isTypeOfExpression(expr)) {
-        if (ts.isIdentifier(expr.expression) && expr.expression.text !== "undefined") {
-          const r = resolveVar(expr.expression.text);
+        let typeOfTarget = expr.expression;
+        while (ts.isParenthesizedExpression(typeOfTarget)) typeOfTarget = typeOfTarget.expression;
+        if (ts.isIdentifier(typeOfTarget) && typeOfTarget.text !== "undefined") {
+          const r = resolveVar(typeOfTarget.text);
           if (r.kind === "global") {
             emitOp("TYPEOF_GLOBAL");
             emitU16(this.constPool.addString(r.name));
@@ -780,7 +791,8 @@ class BytecodeUnitCompiler {
         return true;
       }
       if (ts.isDeleteExpression(expr)) {
-        const target = expr.expression;
+        let target = expr.expression;
+        while (ts.isParenthesizedExpression(target)) target = target.expression;
         if (ts.isPropertyAccessExpression(target)) {
           if (!compileExpr(target.expression)) return false;
           emitOp("CONST");
@@ -1295,8 +1307,11 @@ class BytecodeUnitCompiler {
         if (!stmt.finallyBlock) {
           const catchLbl = newLabel();
           const endLbl = newLabel();
+          const tryHandler = { breakDepth: breakStack.length, contDepth: continueStack.length };
           emitJump("PUSH_TRY", catchLbl);
+          activeTryHandlers.push(tryHandler);
           if (!compileStmt(stmt.tryBlock)) return false;
+          activeTryHandlers.pop();
           emitOp("POP_TRY");
           emitJump("JMP", endLbl);
           markLabel(catchLbl);

@@ -32,7 +32,7 @@ const BASE_PROTECTED = new Set([
 ]);
 
 function createRng(seed) {
-  let s = BigInt(seed !== undefined && seed !== null ? seed : crypto.randomBytes(8).readBigUInt64LE());
+  let s = BigInt.asUintN(64, BigInt(seed !== undefined && seed !== null ? seed : crypto.randomBytes(8).readBigUInt64LE()));
   if (s === 0n) s = 0x9e3779b97f4a7c15n;
   return {
     nextU32() {
@@ -412,6 +412,28 @@ function renameModuleAST(source, filePath, rng, factory, preserveSet, modRec) {
   const text = printer.printFile(result.transformed[0]);
   result.dispose();
   return text;
+}
+
+function renameBlockScopedFunctionsOnly(source, filePath, rng, factory) {
+  const ts = getTypeScript();
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+  const preserve = new Set();
+  const blockFunctionNames = new Set();
+  function scan(node) {
+    if (ts.isIdentifier(node)) preserve.add(node.text);
+    if (ts.isBlock(node) && !ts.isFunctionLike(node.parent)) {
+      for (const statement of node.statements) {
+        if (ts.isFunctionDeclaration(statement) && statement.name) {
+          blockFunctionNames.add(statement.name.text);
+        }
+      }
+    }
+    ts.forEachChild(node, scan);
+  }
+  scan(sf);
+  for (const name of blockFunctionNames) preserve.delete(name);
+  if (blockFunctionNames.size === 0) return source;
+  return renameModuleAST(source, filePath, rng, factory, preserve);
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,6 +1204,7 @@ module.exports = {
   createRng,
   NameFactory,
   renameModuleAST,
+  renameBlockScopedFunctionsOnly,
   encryptModuleConstants,
   flattenModuleControlFlow,
   obfuscateModuleAST,

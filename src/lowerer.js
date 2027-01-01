@@ -263,6 +263,58 @@ function rewriteImportMetaAndLocalRequires(source, filePath, resolvedDeps, captu
       }
 
       if (
+        captureArrowArgs &&
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskEqualsToken &&
+        (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left)) &&
+        node.left.expression.kind !== ts.SyntaxKind.SuperKeyword
+      ) {
+        const baseName = factory.createUniqueName("_powBase");
+        const keyName = ts.isElementAccessExpression(node.left)
+          ? factory.createUniqueName("_powKey")
+          : null;
+        const oldName = factory.createUniqueName("_powOld");
+        const target = ts.isPropertyAccessExpression(node.left)
+          ? factory.createPropertyAccessExpression(baseName, node.left.name)
+          : factory.createElementAccessExpression(baseName, keyName);
+        const declarations = [factory.createVariableDeclaration(oldName, undefined, undefined, target)];
+        const updatedTarget = ts.isPropertyAccessExpression(node.left)
+          ? factory.createPropertyAccessExpression(baseName, node.left.name)
+          : factory.createElementAccessExpression(baseName, keyName);
+        const assign = factory.createBinaryExpression(
+          updatedTarget,
+          ts.SyntaxKind.EqualsToken,
+          factory.createCallExpression(factory.createIdentifier("__jsc_pow"), undefined, [
+            oldName,
+            ts.visitNode(node.right, visit),
+          ])
+        );
+        const parameters = [factory.createParameterDeclaration(undefined, undefined, baseName)];
+        const args = [ts.visitNode(node.left.expression, visit)];
+        if (keyName) {
+          parameters.push(factory.createParameterDeclaration(undefined, undefined, keyName));
+          args.push(ts.visitNode(node.left.argumentExpression, visit));
+        }
+        return factory.createCallExpression(
+          factory.createParenthesizedExpression(
+            factory.createArrowFunction(
+              undefined,
+              undefined,
+              parameters,
+              undefined,
+              factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+              factory.createBlock([
+                factory.createVariableStatement(undefined, factory.createVariableDeclarationList(declarations, ts.NodeFlags.None)),
+                factory.createReturnStatement(assign),
+              ], true)
+            )
+          ),
+          undefined,
+          args
+        );
+      }
+
+      if (
         !captureArrowArgs &&
         ts.isCallExpression(node) &&
         ts.isIdentifier(node.expression) &&
